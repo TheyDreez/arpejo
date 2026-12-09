@@ -12,7 +12,7 @@ Postura atual: por padrão o próprio Muse executa as tarefas direto via SSH no 
 
 ## Status
 
-Ponte funcionando, com uma ressalva honesta: **o despacho headless está bloqueado**. O `agy` em modo headless nega automaticamente a permissão `command`, e as allow rules não resolvem. Por enquanto o caminho do Antigravity é o Desktop interativo, onde você aprova as permissões na tela. O acesso direto do Muse ao PC via SSH funciona e é assim que o trabalho é feito.
+Ponte funcionando, com uma ressalva honesta: **o despacho headless está bloqueado no modo `accept-edits`**. O `agy` em modo headless nega a permissão `command` quando o daemon usa `--mode accept-edits`, e as allow rules não resolvem, porque `accept-edits` aprova edições de arquivo mas não comandos de terminal. Caminho a testar: o modo `auto` (`--mode auto`), que aprova edições e executa comandos seguros dentro do sandbox do terminal (requer Windows 11 24H2 ou posterior com a atualização de agosto de 2026, CLI v1.4.4+ no Windows e conta pessoal; desde a v1.5.7 o `auto` é o modo padrão onde disponível, inclusive em execuções headless). O daemon aceita `agyMode` na configuração; mudar para `auto` e despachar uma tarefa de teste. Até o teste confirmar, o caminho do Antigravity é o Desktop interativo, onde você aprova as permissões na tela. O acesso direto do Muse ao PC via SSH funciona e é assim que o trabalho é feito.
 
 Nunca use `--dangerously-skip-permissions`.
 
@@ -24,11 +24,11 @@ Opção escolhida: micro daemon local na sessão do desktop + SSH/Tailscale.
 - Por nascer na sessão, qualquer chamada ao `agy` herda o login do desktop.
 - Escuta só em `127.0.0.1:4891`, protegido por token aleatório de 256 bits em arquivo com permissão só do usuário.
 - O Muse conecta por SSH com chave e chama o daemon com JSON `{ project, branch, model, prompt }`.
-- O daemon valida: projeto na allowlist explícita, branch nunca `main` ou `master` (trava hard coded), modelo na lista permitida. Executa no diretório autorizado e devolve JSON `{ ok, exitCode, branch, changedFiles, diffStat, summary, stderr }`.
+- O daemon valida: projeto na allowlist explícita, branch nunca `main` ou `master` (trava na entrada do despacho), modelo na lista permitida. Executa no diretório autorizado e devolve JSON `{ ok, exitCode, branch, changedFiles, diffStat, summary, stderr }`.
 
 Daemon em uso: `daemon/bridge-daemon.js` (Node.js, v0.2.2-node), o que roda no PC. `daemon/bridge-daemon.py` (Python, v0.1.0) é a implementação experimental do Muse: sem lock por projeto e sem suporte a `agyMode`, `agyPromptFlag` e `agySettings`, até alcançar paridade com o Node. Os dois moram na mesma pasta `daemon/`, com um só arquivo de configuração.
 
-Versões em uso: daemon v0.2.2-node, `agy` 1.5.25 autenticada com o login Google do desktop. Projeto autorizado: splice-facens-mr-unity. Modelos liberados: gemini-4-neon (low, medium, high, xhigh), claude-sonnet-5-5 (low, medium, high), claude-opus-5-5 (low, medium, high).
+Versões em uso: daemon v0.2.2-node, `agy` 1.5.25 autenticada com o login Google do desktop. Projeto autorizado: meu-projeto. Modelos liberados: gemini-4-neon (low, medium, high, xhigh), claude-sonnet-5-5 (low, medium, high), claude-opus-5-5 (low, medium, high).
 
 ## Pré-requisitos
 
@@ -57,7 +57,7 @@ O token do daemon nunca sai do PC. O wrapper `daemon/muse-dispatch.sh` lê o tok
 Exemplo:
 
 ```bash
-./daemon/muse-dispatch.sh splice-facens-mr-unity fix/resolve-helton-v4 gemini-4-neon-high "Revise o plano e liste os 3 maiores riscos"
+./daemon/muse-dispatch.sh meu-projeto fix/minha-branch gemini-4-neon-high "Revise o plano e liste os 3 maiores riscos"
 ```
 
 Regras de despacho:
@@ -70,6 +70,17 @@ Regras de despacho:
 
 ## Segurança
 
+### Restrições implementadas (o daemon impõe no código)
+
+- O daemon só aceita projetos na allowlist explícita (`allowed-projects.json`); projeto fora da lista é rejeitado.
+- O daemon rejeita despachos para as branches `main` e `master` na entrada; a trava vale para a branch recebida no despacho.
+- O daemon só aceita modelos na lista permitida; modelo fora da lista é rejeitado.
+- O daemon executa no diretório autorizado do projeto e escuta só em `127.0.0.1:4891`, protegido por token aleatório de 256 bits em arquivo com permissão só do usuário.
+
+### Regras operacionais (o operador cumpre; o código não impõe tecnicamente)
+
+- A trava de `main`/`master` vale só na entrada do despacho. Ela não impede tecnicamente que o agente, uma vez rodando, execute outro comando Git para trocar de branch ou fazer merge, porque o `agy` roda com as permissões da conta Windows do usuário. A proteção real é a verificação pós-tarefa de branch e diff, e o fluxo branch + PR + validação do usuário antes de qualquer merge.
+- A allowlist valida o despacho, mas não confina o processo `agy` ao diretório autorizado; ele roda com as permissões da conta Windows. Para ferramenta pessoal, com o usuário como único operador, esse é o nível certo. Sandbox de verdade é trabalho futuro.
 - A ponte é acesso de administrador ao PC. O Muse só despacha o que você aprovou, e só com a tarefa exata que você pediu.
 - Nada destrutivo sem aprovação explícita: apagar arquivos ou pastas, formatar, mexer no registro, instalar ou desinstalar programas, mudar firewall ou SSH, encerrar processos do sistema.
 - Nunca colocar senhas, tokens ou segredos num comando despachado, nem pedir que o `agy` os leia de arquivos.
@@ -80,7 +91,7 @@ Regras de despacho:
 ## Problemas conhecidos
 
 - **"Authentication required" do `agy`:** o login só existe na sessão do desktop. Resolver no desktop, nunca por SSH.
-- **Despacho headless bloqueado:** o `agy` nega a permissão `command` em modo headless. Use o Desktop interativo.
+- **Despacho headless bloqueado no modo `accept-edits`:** o `agy` nega a permissão `command` em modo headless quando o daemon usa `--mode accept-edits`. Caminho a testar: modo `auto` (`agyMode: "auto"` na configuração do daemon), que executa comandos seguros no sandbox. Use o Desktop interativo até o teste confirmar.
 - **Nome de usuário com acento ou caractere não ASCII:** caminhos do Windows podem ser destruídos por re-encoding. Preferir transporte em base64.
 - **Ruído CLIXML** na saída do PowerShell: filtrar na leitura, não tratar como erro do `agy`.
 
