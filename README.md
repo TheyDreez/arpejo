@@ -1,6 +1,6 @@
 # Arpejo
 
-![Arpejo, o Muse original regendo a orquestra](assets/arpejo-muse-original.gif)
+![Arpejo, o maestro regendo a orquestra de agentes, em pixel art](assets/arpejo-pixel-orquestra.gif)
 
 **O Muse como agente local de código no seu PC Windows.** Acesso direto via SSH e Tailscale para ler e editar código, rodar testes, builds e git, como o Antigravity roda. E quando você pede um modelo específico do Google AI Pro, o Muse despacha a tarefa para o Antigravity pelo micro daemon local.
 
@@ -28,7 +28,7 @@ Opção escolhida: micro daemon local na sessão do desktop + SSH/Tailscale.
 
 Daemon em uso: `daemon/bridge-daemon.js` (Node.js, v0.2.2-node), o que roda no PC. `daemon/bridge-daemon.py` (Python, v0.1.0) é a implementação experimental do Muse: sem lock por projeto e sem suporte a `agyMode`, `agyPromptFlag` e `agySettings`, até alcançar paridade com o Node. Os dois moram na mesma pasta `daemon/`, com um só arquivo de configuração.
 
-Versões em uso: daemon v0.2.2-node, `agy` 1.5.25 autenticada com o login Google do desktop. Projeto autorizado: meu-projeto. Modelos liberados: gemini-4-neon (low, medium, high, xhigh), claude-sonnet-5-5 (low, medium, high), claude-opus-5-5 (low, medium, high).
+Versões em uso: daemon v0.2.2-node, `agy` 1.5.25 autenticada com o login Google do desktop. Projeto autorizado: splice-facens-mr-unity. Modelos liberados: gemini-4-neon (low, medium, high, xhigh), claude-sonnet-5-5 (low, medium, high), claude-opus-5-5 (low, medium, high).
 
 ## Pré-requisitos
 
@@ -57,7 +57,7 @@ O token do daemon nunca sai do PC. O wrapper `daemon/muse-dispatch.sh` lê o tok
 Exemplo:
 
 ```bash
-./daemon/muse-dispatch.sh meu-projeto feat/minha-branch gemini-4-neon-high "Revise o plano e liste os 3 maiores riscos"
+./daemon/muse-dispatch.sh splice-facens-mr-unity fix/resolve-helton-v4 gemini-4-neon-high "Revise o plano e liste os 3 maiores riscos"
 ```
 
 Regras de despacho:
@@ -74,7 +74,7 @@ Regras de despacho:
 - Nada destrutivo sem aprovação explícita: apagar arquivos ou pastas, formatar, mexer no registro, instalar ou desinstalar programas, mudar firewall ou SSH, encerrar processos do sistema.
 - Nunca colocar senhas, tokens ou segredos num comando despachado, nem pedir que o `agy` os leia de arquivos.
 - Nada de exfiltração: não enviar arquivos do PC para terceiros e não subir nada para serviços externos sem você pedir.
-- O Muse nunca dá merge, nem deixa o Antigravity dar merge. O fluxo é branch + PR + validação.
+- O Muse nunca dá merge, nem deixa o Antigravity dar merge. O fluxo é branch + PR + validação, igual ao do Splice.
 - Se um despacho retornar "Authentication required", o `agy` não está logado no desktop: rode o `agy` uma vez num terminal do desktop e complete o login.
 
 ## Problemas conhecidos
@@ -99,13 +99,17 @@ Regras de despacho:
 - `scripts/setup-ssh-tailscale.ps1`: instala e endurece o OpenSSH Server no PC para acesso só via Tailscale + chave.
 - `skill.yaml`: metadados da skill.
 - `LICENSE`: licença MIT.
-- `assets/arpejo-muse-original.gif`: banner animado do projeto, com o Muse original regendo.
-- `assets/arpejo-muse-original.mp4`: video animado do Muse original regendo.
+- `assets/arpejo-pixel-orquestra.gif`: banner animado do projeto, em pixel art. O maestro no centro regendo, com os agentes de IA como músicos ao redor.
+- `assets/arpejo-pixel-orquestra.mp4`: video animado do maestro regendo a orquestra de agentes, em pixel art.
 - `assets/arpejo-banner.png`: arte do projeto, em pixel art.
 - `assets/arpejo-animated.gif`: banner animado do projeto, em pixel art.
 - `assets/arpejo-animated.mp4`: video animado do projeto.
 - `assets/arpejo-agents-animated.gif`: banner animado do Arpejo com os agentes de IA, em pixel art.
 - `assets/arpejo-agents-animated.mp4`: video animado do Arpejo com os agentes de IA.
+- `assets/arpejo-muse-original.gif`: ilustração do Muse original regendo, para campanhas e apresentações.
+- `assets/arpejo-muse-original.mp4`: video do Muse original regendo, para campanhas e apresentações.
+- `assets/arpejo-muse-agents.gif`: ilustração do Muse original regendo com os agentes ao redor, para campanhas e apresentações.
+- `assets/arpejo-muse-agents.mp4`: video do Muse original regendo com os agentes ao redor, para campanhas e apresentações.
 
 ## Autor
 
