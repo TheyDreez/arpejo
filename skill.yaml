@@ -1,0 +1,7 @@
+name: antigravity_orchestrator
+title: "Antigravity Orchestrator"
+description: "Dispatch tasks from Muse to Google Antigravity CLI (agy) on André's Windows PC over SSH. The bridge is built and working (local micro-daemon in the desktop session + SSH/Tailscale, Opcao 4); headless dispatch is blocked by agy, so Antigravity runs via the interactive Desktop, while Muse executes directly over SSH by default. Uses the AI memberships André already pays for (Gemini, Claude, GPT) with per-task model selection, and never merges or runs destructive commands without his explicit approval."
+category: "Learning and customization"
+include_in_prompt: true
+availability:
+  confidential_vm: true

@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LOCAL PC · Mission Control (Muse ↔ Antigravity)</title>
+  <style>
+    :root {
+      --bg: #060911;
+      --panel: rgba(15, 23, 42, 0.86);
+      --panel-2: rgba(30, 41, 59, 0.55);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #10b981;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --red: #f43f5e;
+      --mono: 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.12), transparent 38%),
+        radial-gradient(circle at 85% 85%, rgba(56, 189, 248, 0.12), transparent 42%),
+        var(--bg);
+      padding: 24px 28px;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 22px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 14px var(--green);
+      animation: pulse 2s infinite;
+    }
+    .dot.offline {
+      background: var(--red);
+      box-shadow: 0 0 14px var(--red);
+      animation: none;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.88); }
+    }
+    .brand h1 {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.3px;
+    }
+    .brand small {
+      display: block;
+      font-size: 12.5px;
+      color: var(--muted);
+      font-family: var(--mono);
+      margin-top: 2px;
+    }
+    .pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.9);
+      color: var(--muted);
+    }
+    .pill.green {
+      border-color: rgba(16, 185, 129, 0.4);
+      background: rgba(16, 185, 129, 0.12);
+      color: #6ee7b7;
+    }
+    .pill.cyan {
+      border-color: rgba(56, 189, 248, 0.4);
+      background: rgba(56, 189, 248, 0.12);
+      color: #7dd3fc;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .stat {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+    }
+    .stat .lbl {
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .stat .val {
+      font-size: 22px;
+      font-weight: 800;
+      margin-top: 6px;
+      font-family: var(--mono);
+    }
+    .val.green { color: #34d399; }
+    .val.cyan { color: #38bdf8; }
+    .val.amber { color: #fbbf24; }
+    .feed-panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .feed-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 13px 20px;
+      background: rgba(30, 41, 59, 0.65);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .feed-head strong {
+      color: var(--text);
+      font-size: 14px;
+    }
+    .feed-list {
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-height: 62vh;
+      overflow-y: auto;
+    }
+    .empty {
+      text-align: center;
+      padding: 44px 20px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .empty code {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border);
+      color: #7dd3fc;
+      font-family: var(--mono);
+      font-size: 12.5px;
+    }
+    .evt {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--cyan);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .evt.running { border-left-color: var(--amber); }
+    .evt.done { border-left-color: var(--green); }
+    .evt.error { border-left-color: var(--red); }
+    .evt-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+    }
+    .evt-title {
+      font-weight: 700;
+      color: var(--text);
+      font-size: 14px;
+    }
+    .tag {
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .tag.running { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .tag.done { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .tag.error { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
+    .evt-prompt {
+      font-size: 13.5px;
+      color: #e2e8f0;
+      line-height: 1.45;
+    }
+    .evt-pre {
+      background: #070b14;
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 170px;
+      overflow-y: auto;
+    }
+    .files {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .file-chip {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: #7dd3fc;
+    }
+    .token-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 10px 14px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+    }
+    .token-bar input {
+      flex: 1;
+      min-width: 200px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #070b14;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12.5px;
+    }
+    .token-bar button {
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      background: rgba(56, 189, 248, 0.14);
+      color: #7dd3fc;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .token-bar button:hover { background: rgba(56, 189, 248, 0.25); }
+    .token-hint { font-size: 12px; color: var(--muted); }
+    @media (max-width: 780px) {
+      .stats { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand">
+        <div class="dot" id="status-dot"></div>
+        <div>
+          <h1>LOCAL PC · Mission Control</h1>
+          <small>Muse (Cloud VM) &rarr; Tailscale SSH &rarr; Local Bridge (127.0.0.1:4891)</small>
+        </div>
+      </div>
+      <div class="pills">
+        <span class="pill green" id="pill-status">LIVE</span>
+        <span class="pill cyan">TAILSCALE + SSH KEY ONLY</span>
+        <span class="pill">LOOPBACK PROTECTED</span>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="lbl">Daemon</div>
+        <div class="val green" id="stat-daemon">ONLINE</div>
+      </div>
+      <div class="stat">
+        <div class="lbl">Em Execução</div>
+        <div class="val amber" id="stat-busy">0</div>
+      </div>
+      <div class="stat">
+        <div class="lbl">Despachos Registrados</div>
+        <div class="val cyan" id="stat-total">0</div>
+      </div>
+      <div class="stat">
+        <div class="lbl">Host Local</div>
+        <div class="val">RTX 3090 · 24GB</div>
+      </div>
+    </div>
+
+    <div class="feed-panel">
+      <div class="feed-head">
+        <strong>LIVE ACTIVITY STREAM</strong>
+        <span id="last-sync">sincronizando...</span>
+      </div>
+      <div class="token-bar">
+        <input type="password" id="token-input" placeholder="Token do daemon (token.txt)" autocomplete="off" />
+        <button id="token-btn" type="button">Conectar</button>
+        <span class="token-hint" id="token-hint">O token esta em %LOCALAPPDATA%\antigravity-bridge\token.txt</span>
+      </div>
+      <div class="feed-list" id="feed-list">
+        <div class="empty">
+          Aguardando tarefas do Muse em tempo real...<br />
+          <code>Muse (nuvem) &rarr; Tailscale SSH &rarr; LOCAL PC</code>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function esc(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? iso : d.toLocaleTimeString('pt-BR');
+    }
+
+    function getToken() {
+      return sessionStorage.getItem('arpejo-token') || '';
+    }
+
+    function showTokenPrompt(msg) {
+      const hint = document.getElementById('token-hint');
+      if (hint) hint.textContent = msg || 'Cole o token do daemon para ver a atividade.';
+      const pill = document.getElementById('pill-status');
+      pill.textContent = 'TOKEN';
+      document.getElementById('last-sync').textContent = 'Aguardando token...';
+      const list = document.getElementById('feed-list');
+      list.innerHTML =
+        '<div class="empty">O monitor agora exige o token do daemon.<br />Cole o token de %LOCALAPPDATA%\\antigravity-bridge\\token.txt no campo acima e clique em Conectar.</div>';
+    }
+
+    async function poll() {
+      const dot = document.getElementById('status-dot');
+      const pill = document.getElementById('pill-status');
+      const stDaemon = document.getElementById('stat-daemon');
+      const token = getToken();
+      if (!token) {
+        showTokenPrompt();
+        return;
+      }
+      try {
+        const res = await fetch('/events', { cache: 'no-store', headers: { Authorization: 'Bearer ' + token } });
+        if (res.status === 401) {
+          sessionStorage.removeItem('arpejo-token');
+          showTokenPrompt('Token invalido. Cole o token novamente.');
+          return;
+        }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+
+        dot.classList.remove('offline');
+        pill.textContent = 'LIVE · ' + (data.version || 'bridge');
+        stDaemon.textContent = 'ONLINE';
+        stDaemon.className = 'val green';
+
+        const busyCount = (data.busyProjects || []).length;
+        document.getElementById('stat-busy').textContent = String(busyCount);
+        const events = Array.isArray(data.events) ? data.events : [];
+        document.getElementById('stat-total').textContent = String(events.length);
+        document.getElementById('last-sync').textContent = 'Atualizado ' + new Date().toLocaleTimeString('pt-BR');
+
+        const list = document.getElementById('feed-list');
+        if (events.length === 0) {
+          list.innerHTML =
+            '<div class="empty">Aguardando tarefas do Muse em tempo real...<br /><code>Muse (nuvem) &rarr; Tailscale SSH &rarr; LOCAL PC</code></div>';
+          return;
+        }
+
+        list.innerHTML = events
+          .slice()
+          .reverse()
+          .map((e) => {
+            const st = e.status === 'running' ? 'running' : e.status === 'done' ? 'done' : 'error';
+            const filesHtml =
+              Array.isArray(e.changedFiles) && e.changedFiles.length > 0
+                ? '<div class="files">' +
+                  e.changedFiles.slice(0, 12).map((f) => '<span class="file-chip">' + esc(f) + '</span>').join('') +
+                  '</div>'
+                : '';
+            const outputBlock = e.diffStat || e.summary || e.error || '';
+            const preHtml = outputBlock ? '<pre class="evt-pre">' + esc(outputBlock.slice(0, 900)) + '</pre>' : '';
+            const dur = e.durationMs ? ' · ' + (e.durationMs / 1000).toFixed(1) + 's' : '';
+            return (
+              '<div class="evt ' + st + '">' +
+                '<div class="evt-top">' +
+                  '<span class="evt-title">' + esc(e.project || 'local') + (e.branch ? ' @ ' + esc(e.branch) : '') + '</span>' +
+                  '<span>' +
+                    (e.model ? '<span style="color:#7dd3fc;margin-right:10px;">' + esc(e.model) + '</span>' : '') +
+                    '<span class="tag ' + st + '">' + esc(st) + (e.exitCode !== undefined && e.exitCode !== null ? ' (exit ' + e.exitCode + ')' : '') + '</span>' +
+                    '<span style="color:#94a3b8;margin-left:10px;">' + esc(fmtTime(e.ts)) + esc(dur) + '</span>' +
+                  '</span>' +
+                '</div>' +
+                (e.promptPreview ? '<div class="evt-prompt">' + esc(e.promptPreview) + '</div>' : '') +
+                filesHtml +
+                preHtml +
+              '</div>'
+            );
+          })
+          .join('');
+      } catch (err) {
+        dot.classList.add('offline');
+        pill.textContent = 'OFFLINE';
+        stDaemon.textContent = 'OFFLINE';
+        stDaemon.className = 'val';
+        document.getElementById('last-sync').textContent = 'Reconectando...';
+      }
+    }
+
+    document.getElementById('token-btn').addEventListener('click', () => {
+      const input = document.getElementById('token-input');
+      const value = (input.value || '').trim();
+      if (!value) return;
+      sessionStorage.setItem('arpejo-token', value);
+      input.value = '';
+      document.getElementById('token-hint').textContent = 'Token salvo nesta sessão.';
+      poll();
+    });
+    document.getElementById('token-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('token-btn').click();
+    });
+
+    poll();
+    setInterval(poll, 1200);
+  </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+daemon/allowed-projects.json
+token.txt
+*.log
+*.bak*
+.env
+.env.*
