@@ -12,7 +12,7 @@ Postura atual: por padrão o próprio Muse executa as tarefas direto via SSH no 
 
 ## Status
 
-Ponte funcionando, com uma ressalva honesta: **o despacho headless está bloqueado**. O `agy` em modo headless nega a permissão `command` quando o daemon usa `--mode accept-edits`, e as allow rules não resolvem, porque `accept-edits` aprova edições de arquivo mas não comandos de terminal. O modo `auto`, que executaria comandos seguros no sandbox, foi testado em 2026-12-09 e não está disponível para esta conta, mesmo com Windows 11 26H2 e CLI v1.5.25. O caminho do Antigravity é o Desktop interativo, onde você aprova as permissões na tela. O acesso direto do Muse ao PC via SSH funciona e é assim que o trabalho é feito.
+Ponte funcionando. **O despacho headless funciona para tarefas que usam só comandos liberados.** O `agy` em modo headless nega a permissão `command` para comandos fora da allow-list, porque `accept-edits` aprova edições mas não comandos sem regra de permissão. Os comandos listados em `permissions.allow` no `settings.json` (por exemplo `command(git)`, `command(powershell)`, `command(cmd)`) são liberados mesmo em headless, e um despacho de teste com `git status` voltou `ok: true`. Para ampliar o que o headless faz, adicione o comando exato à allow-list. O modo `auto` foi testado e não está disponível para esta conta. Para tarefas que precisam de comandos fora da allow-list, o caminho do Antigravity é o Desktop interativo, onde você aprova as permissões na tela. O acesso direto do Muse ao PC via SSH funciona e é assim que o trabalho é feito.
 
 Nunca use `--dangerously-skip-permissions`.
 
@@ -91,7 +91,7 @@ Regras de despacho:
 ## Problemas conhecidos
 
 - **"Authentication required" do `agy`:** o login só existe na sessão do desktop. Resolver no desktop, nunca por SSH.
-- **Despacho headless bloqueado:** o `agy` nega a permissão `command` em modo headless no modo `accept-edits`. O modo `auto` foi testado em 2026-12-09 e não está disponível para esta conta. Use o Desktop interativo.
+- **Despacho headless:** funciona para tarefas que usam só comandos da allow-list (`command(git)`, `command(powershell)`, `command(cmd)` e outros em `agy-settings.json`). Comandos fora da lista são negados em headless; adicione o comando exato à allow-list ou use o Desktop interativo. O modo `auto` não está disponível para esta conta.
 - **Nome de usuário com acento ou caractere não ASCII:** caminhos do Windows podem ser destruídos por re-encoding. Preferir transporte em base64.
 - **Ruído CLIXML** na saída do PowerShell: filtrar na leitura, não tratar como erro do `agy`.
 
