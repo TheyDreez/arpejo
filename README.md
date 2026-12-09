@@ -12,7 +12,7 @@ Postura atual: por padrão o próprio Muse executa as tarefas direto via SSH no 
 
 ## Status
 
-Ponte funcionando, com uma ressalva honesta: **o despacho headless está bloqueado no modo `accept-edits`**. O `agy` em modo headless nega a permissão `command` quando o daemon usa `--mode accept-edits`, e as allow rules não resolvem, porque `accept-edits` aprova edições de arquivo mas não comandos de terminal. Caminho a testar: o modo `auto` (`--mode auto`), que aprova edições e executa comandos seguros dentro do sandbox do terminal (requer Windows 11 24H2 ou posterior com a atualização de agosto de 2026, CLI v1.4.4+ no Windows e conta pessoal; desde a v1.5.7 o `auto` é o modo padrão onde disponível, inclusive em execuções headless). O daemon aceita `agyMode` na configuração; mudar para `auto` e despachar uma tarefa de teste. Até o teste confirmar, o caminho do Antigravity é o Desktop interativo, onde você aprova as permissões na tela. O acesso direto do Muse ao PC via SSH funciona e é assim que o trabalho é feito.
+Ponte funcionando, com uma ressalva honesta: **o despacho headless está bloqueado**. O `agy` em modo headless nega a permissão `command` quando o daemon usa `--mode accept-edits`, e as allow rules não resolvem, porque `accept-edits` aprova edições de arquivo mas não comandos de terminal. O modo `auto`, que executaria comandos seguros no sandbox, foi testado em 2026-12-09 e não está disponível para esta conta, mesmo com Windows 11 26H2 e CLI v1.5.25. O caminho do Antigravity é o Desktop interativo, onde você aprova as permissões na tela. O acesso direto do Muse ao PC via SSH funciona e é assim que o trabalho é feito.
 
 Nunca use `--dangerously-skip-permissions`.
 
@@ -91,7 +91,7 @@ Regras de despacho:
 ## Problemas conhecidos
 
 - **"Authentication required" do `agy`:** o login só existe na sessão do desktop. Resolver no desktop, nunca por SSH.
-- **Despacho headless bloqueado no modo `accept-edits`:** o `agy` nega a permissão `command` em modo headless quando o daemon usa `--mode accept-edits`. Caminho a testar: modo `auto` (`agyMode: "auto"` na configuração do daemon), que executa comandos seguros no sandbox. Use o Desktop interativo até o teste confirmar.
+- **Despacho headless bloqueado:** o `agy` nega a permissão `command` em modo headless no modo `accept-edits`. O modo `auto` foi testado em 2026-12-09 e não está disponível para esta conta. Use o Desktop interativo.
 - **Nome de usuário com acento ou caractere não ASCII:** caminhos do Windows podem ser destruídos por re-encoding. Preferir transporte em base64.
 - **Ruído CLIXML** na saída do PowerShell: filtrar na leitura, não tratar como erro do `agy`.
 
