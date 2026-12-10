@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# muse-dispatch.sh - envia uma tarefa ao daemon do Antigravity no PC do Andre.
+# muse-dispatch.sh - envia uma tarefa ao daemon local do Antigravity no Windows.
 #
 # Uso:
 #   ./muse-dispatch.sh <projeto> <branch> "<prompt>"
@@ -7,7 +7,7 @@
 #
 # Env:
 #   BRIDGE_TARGET   usuario@100.x.x.x (IP Tailscale do PC)
-#   BRIDGE_KEY      ~/.ssh/id_ed25519
+#   BRIDGE_KEY      ~/.ssh/id_ed25519_arpejo
 #   BRIDGE_PROXY    ProxyCommand p/ o Tailscale (opcional, definido na ativacao)
 #   BRIDGE_TIMEOUT  segundos p/ aguardar o resultado (padrao 900)
 #
@@ -27,7 +27,11 @@ fi
 command -v python3 >/dev/null || { echo "python3 e necessario" >&2; exit 2; }
 [[ "$PROJECT" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "projeto invalido" >&2; exit 2; }
 [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "branch invalida" >&2; exit 2; }
-[ "$BRANCH" != "main" ] && [ "$BRANCH" != "master" ] || { echo "main/master bloqueadas" >&2; exit 2; }
+
+BRANCH_LC="$(printf '%s' "$BRANCH" | tr '[:upper:]' '[:lower:]')"
+if [ "$BRANCH_LC" = "main" ] || [ "$BRANCH_LC" = "master" ] || [ "$BRANCH_LC" = "head" ]; then
+  echo "branch bloqueada: $BRANCH" >&2; exit 2
+fi
 
 TIMEOUT="${BRIDGE_TIMEOUT:-900}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "BRIDGE_TIMEOUT invalido" >&2; exit 2; }
@@ -47,9 +51,7 @@ tmp, project, branch, model, prompt = sys.argv[1:6]
 payload = {"project": project, "branch": branch, "prompt": prompt}
 if model:
     payload["model"] = model
-with open(tmp, "w", encoding="utf-8") as f:
-    # ensure_ascii=True: o payload sai so com ASCII (\uXXXX para acentos),
-    # entao o PowerShell 5.1 nao corrompe caracteres PT-BR ao ler o arquivo.
+with open(tmp, "w", encoding="ascii") as f:
     json.dump(payload, f, ensure_ascii=True)
 PYEOF
 
@@ -58,10 +60,10 @@ scp "${SSH_ARGS[@]}" -- "$TMP" "$BRIDGE_TARGET:ag-bridge-payload-${ID}.json"
 PS=$(cat <<EOF
 \$ErrorActionPreference='Stop'
 \$ProgressPreference='SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(\$false)
 \$payloadFile = Join-Path \$env:USERPROFILE 'ag-bridge-payload-${ID}.json'
 try {
-  \$token = (Get-Content "\$env:LOCALAPPDATA\\antigravity-bridge\\token.txt" -Raw).Trim()
+  \$token = [System.IO.File]::ReadAllText("\$env:LOCALAPPDATA\\antigravity-bridge\\token.txt", [System.Text.Encoding]::UTF8).Trim()
   \$payload = [System.IO.File]::ReadAllText(\$payloadFile, [System.Text.Encoding]::UTF8)
   \$resp = Invoke-RestMethod -Uri 'http://127.0.0.1:4891/dispatch' -Method Post -ContentType 'application/json; charset=utf-8' -Headers @{ Authorization = "Bearer \$token" } -Body \$payload -TimeoutSec ${TIMEOUT}
   \$resp | ConvertTo-Json -Depth 10 -Compress

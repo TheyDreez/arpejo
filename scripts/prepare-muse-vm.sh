@@ -18,7 +18,7 @@ if [[ "$KEY_PATH" == "~" ]]; then KEY_PATH="$HOME"; fi
 if [[ "$KEY_PATH" == "~/"* ]]; then KEY_PATH="$HOME/${KEY_PATH#~/}"; fi
 SSH_DIR="$(dirname "$KEY_PATH")"
 
-printf '\n=== ARPEJO — preparacao da VM do Muse ===\n'
+printf '\n=== ARPEJO - preparacao da VM do Muse ===\n'
 
 for tool in ssh ssh-keygen; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -29,6 +29,7 @@ done
 
 TAILSCALE_IP=""
 if [[ "$REQUIRE_TAILSCALE" -eq 1 ]]; then
+  export PATH="$PATH:/opt/hatch/bin"
   if ! command -v tailscale >/dev/null 2>&1; then
     echo 'Tailscale nao encontrado nesta VM.'
     echo 'Instale-o seguindo https://tailscale.com/download/linux e entre na mesma tailnet do PC Windows.'

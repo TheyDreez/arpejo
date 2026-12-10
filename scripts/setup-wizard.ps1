@@ -88,9 +88,9 @@ function Invoke-SshSetup([string]$TailscaleIp) {
   $publicKey = ''
   $keyPattern = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[A-Za-z0-9-]+|sk-ssh-ed25519@openssh\.com)\s+[A-Za-z0-9+/=]+(\s+[^"\r\n]+)?$'
   while ($publicKey -notmatch $keyPattern) {
-    $publicKey = (Read-Host 'Cole a CHAVE PUBLICA SSH da VM do Muse (nao cole uma chave privada; Enter vazio ou "sair" para pular)').Trim()
-    if ([string]::IsNullOrWhiteSpace($publicKey) -or $publicKey -match '^(sair|skip|pular)$') {
-      Write-Status 'SSH' 'ATENCAO' 'Configuracao SSH pulada. Rode scripts\setup-ssh-tailscale.ps1 depois se precisar.'
+    $publicKey = (Read-Host 'Cole a CHAVE PUBLICA SSH da VM do Muse (ou Enter para pular)').Trim()
+    if ([string]::IsNullOrWhiteSpace($publicKey)) {
+      Write-Status 'SSH' 'ATENCAO' 'Configuracao SSH pulada. Execute novamente com -SshOnly quando tiver a chave publica.'
       return $false
     }
     if ($publicKey -notmatch $keyPattern) {
@@ -107,14 +107,17 @@ function Invoke-SshSetup([string]$TailscaleIp) {
     return $false
   }
 
+  $targetUser = "$env:USERDOMAIN\$env:USERNAME"
+  $targetProfile = $env:USERPROFILE
+
   $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
   )
   if ($isAdmin) {
     Write-Host 'Executando configuracao OpenSSH/firewall com a aprovacao que voce acabou de dar...' -ForegroundColor Yellow
     try {
-      & $sshScript -PublicKey $publicKey
-      if ($?) {
+      & $sshScript -PublicKey $publicKey -TargetUser $targetUser -TargetProfile $targetProfile
+      if ($LASTEXITCODE -eq 0 -or $null -eq $LASTEXITCODE) {
         Write-Status 'SSH' 'OK' 'Script de configuracao executado. Confira as mensagens acima.'
         return $true
       }
@@ -134,7 +137,7 @@ function Invoke-SshSetup([string]$TailscaleIp) {
   }
 
   $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -PublicKey "{1}"' -f $sshScript, $publicKey
+  $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -PublicKey "{1}" -TargetUser "{2}" -TargetProfile "{3}"' -f $sshScript, $publicKey, $targetUser, $targetProfile
   try {
     $elevated = Start-Process -FilePath $psExe -Verb RunAs -Wait -PassThru -ArgumentList $argLine
     if ($elevated.ExitCode -eq 0) {
@@ -152,9 +155,19 @@ function Invoke-SshSetup([string]$TailscaleIp) {
 
 function Test-BranchName([string]$Branch) {
   if ([string]::IsNullOrWhiteSpace($Branch)) { return $false }
-  if ($Branch -in @('main', 'master')) { return $false }
-  if ($Branch.Contains('..') -or $Branch.StartsWith('-') -or $Branch.StartsWith('/')) { return $false }
+  $lower = $Branch.ToLowerInvariant()
+  if ($lower -in @('main', 'master', 'head')) { return $false }
+  if ($Branch.Contains('..') -or $Branch.Contains('//') -or $Branch.StartsWith('-') -or $Branch.StartsWith('/') -or $Branch.EndsWith('/') -or $Branch.EndsWith('.') -or $lower.EndsWith('.lock')) { return $false }
   return ($Branch -match '^[A-Za-z0-9._/-]+$')
+}
+
+function ConvertTo-ProjectId([string]$FolderName) {
+  $decomposed = $FolderName.Normalize([System.Text.NormalizationForm]::FormD)
+  $ascii = $decomposed -replace '\p{Mn}', ''
+  $slug = ($ascii -replace '[^A-Za-z0-9_-]', '-' -replace '-{2,}', '-').Trim('-')
+  if ($slug.Length -gt 40) { $slug = $slug.Substring(0, 40).Trim('-') }
+  if ($slug -match '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') { return $slug }
+  return ''
 }
 
 $skipDirNames = @('node_modules', '.git', '.vs', 'packages', 'Library', 'AppData', '.cache', '.npm', '.nuget', 'venv', '.venv', '__pycache__', 'bin', 'obj', '.idea', '.vscode', '.gradle', 'target', 'dist', 'build', '.next', '.turbo', '.svn', '.hg')
@@ -169,7 +182,8 @@ function Find-GitReposIn {
   foreach ($d in $dirs) {
     if ($skipDirNames -contains $d.Name) { continue }
     if ($d.Name.StartsWith('.')) { continue }
-    if (Test-Path -LiteralPath (Join-Path $d.FullName '.git') -PathType Container) {
+    if (($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+    if (Test-Path -LiteralPath (Join-Path $d.FullName '.git')) {
       $found += $d.FullName
       continue
     }
@@ -181,13 +195,16 @@ function Find-GitReposIn {
 function Find-GitRepos {
   $roots = @()
   if ($env:USERPROFILE) { $roots += $env:USERPROFILE }
-  if ($env:OneDrive) { $roots += $env:OneDrive }
-  if ($env:OneDriveCommercial) { $roots += $env:OneDriveCommercial }
+  foreach ($extra in @($env:OneDrive, $env:OneDriveCommercial)) {
+    if ($extra -and (-not $env:USERPROFILE -or -not $extra.StartsWith($env:USERPROFILE, [System.StringComparison]::OrdinalIgnoreCase))) {
+      $roots += $extra
+    }
+  }
   $found = @()
   foreach ($root in $roots) {
     $found += Find-GitReposIn -Path $root -Depth 3
   }
-  return ($found | Sort-Object -Unique)
+  return ,(@($found | Sort-Object -Unique))
 }
 
 function Write-JsonNoBom([string]$Path, [object]$Value) {
@@ -202,8 +219,8 @@ function Test-DaemonHealth([string]$TokenPath, [int]$Port, [string]$ExpectedProj
   try {
     $health = Invoke-RestMethod -Uri ("http://127.0.0.1:{0}/health" -f $Port) `
       -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 3
-    if ($health.ok -and ($health.projects -contains $ExpectedProject)) { return $health }
-    return $health
+    if ($health -and $health.ok) { return $health }
+    return $null
   }
   catch { return $null }
 }
@@ -282,7 +299,7 @@ else { Write-Status 'Tailscale' 'FALTA' 'Instale em https://tailscale.com/downlo
 $sshd = Get-Service -Name sshd -ErrorAction SilentlyContinue
 if ($sshd -and $sshd.Status -eq 'Running') { Write-Status 'OpenSSH Server' 'OK' 'Servico sshd em execucao.' }
 elseif ($sshd) { Write-Status 'OpenSSH Server' 'ATENCAO' "Servico encontrado, estado: $($sshd.Status)." }
-else { Write-Status 'OpenSSH Server' 'ATENCAO' 'Ainda nao instalado. O passo 6/7 pode instalar e endurecer o OpenSSH, apos sua confirmacao e UAC.' }
+else { Write-Status 'OpenSSH Server' 'ATENCAO' 'Ainda nao instalado. Pode ser configurado na etapa 6 (com confirmacao e UAC) ou via -SshOnly.' }
 
 if ($SshOnly) {
   Write-Section 'Modo basico - Muse direto via SSH/Tailscale'
@@ -313,8 +330,6 @@ if (-not $agyOk) {
 
 Write-Section '2/7 - escolhendo o projeto'
 Write-Host 'Procurando repositorios Git neste PC...'
-# @(...) mantem o resultado como array mesmo com 0 ou 1 repo.
-# Sem isso, 1 repo vira string escalar e $discovered[0] vira 'C'.
 $discovered = @(Find-GitRepos)
 $repoPath = ''
 if ($discovered.Count -gt 0) {
@@ -353,14 +368,9 @@ while (-not $repoRoot) {
   }
   try {
     Push-Location -LiteralPath $repoPath
-    # O git escreve o caminho em UTF-8, mas o PowerShell 5.1 decodifica
-    # a saida de programas nativos com [Console]::OutputEncoding (CP850
-    # no Windows PT-BR). Sem ajustar para UTF-8, "Area de Trabalho"
-    # vira mojibake e o Resolve-Path falha, rejeitando um repo valido.
-    $prevOutputEncoding = $null
-    try { $prevOutputEncoding = [Console]::OutputEncoding } catch {}
-    try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+    $prevOutEnc = [Console]::OutputEncoding
     try {
+      [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
       $gitOut = & $gitPath rev-parse --show-toplevel 2>$null
       $gitCode = $LASTEXITCODE
       $repoRoot = ($gitOut | Select-Object -First 1)
@@ -368,7 +378,7 @@ while (-not $repoRoot) {
       else { $repoRoot = (Resolve-Path -LiteralPath $repoRoot).Path }
     }
     finally {
-      if ($prevOutputEncoding) { try { [Console]::OutputEncoding = $prevOutputEncoding } catch {} }
+      [Console]::OutputEncoding = $prevOutEnc
       Pop-Location
     }
   }
@@ -381,18 +391,7 @@ while (-not $repoRoot) {
 $repoPath = (Resolve-Path -LiteralPath $repoPath).Path
 Write-Status 'Repositorio' 'OK' "Diretorio selecionado: $repoPath | raiz Git: $repoRoot"
 
-# Normaliza diacriticos (Area -> Area, acao -> acao) e colapsa hifens
-# repetidos, para nomes de pasta com acento nao virarem hifens duplos.
-$leafName = Split-Path -Leaf $repoPath
-$decomposed = $leafName.Normalize([System.Text.NormalizationForm]::FormD)
-$withoutDiacritics = -join ($decomposed.ToCharArray() | Where-Object {
-  [System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne [System.Globalization.UnicodeCategory]::NonSpacingMark
-})
-$defaultId = $withoutDiacritics -replace '[^A-Za-z0-9_-]', '-'
-$defaultId = $defaultId -replace '-{2,}', '-'
-$defaultId = $defaultId.Trim('-')
-if ($defaultId.Length -gt 40) { $defaultId = $defaultId.Substring(0, 40).Trim('-') }
-if ($defaultId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') { $defaultId = '' }
+$defaultId = ConvertTo-ProjectId (Split-Path -Leaf $repoPath)
 $projectId = ''
 while ($projectId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') {
   $projectId = (Read-Default 'ID curto do projeto (2-40 caracteres, letras/numeros/_/-)' $defaultId).Trim()
@@ -431,10 +430,7 @@ $existingModels = @()
 if ($existingConfig -and $existingConfig.allowedModels) { $existingModels = @($existingConfig.allowedModels) }
 $modelDefault = if ($existingModels.Count -gt 0) { $existingModels -join ',' } else { $defaultModels -join ',' }
 Write-Host 'Informe os IDs exatos de modelo aceitos pela sua instalacao do agy.' -ForegroundColor DarkGray
-Write-Host 'Modelos padrao:' -ForegroundColor DarkGray
-foreach ($modelLine in ($modelDefault -split ',')) { Write-Host ("  - " + $modelLine.Trim()) -ForegroundColor DarkGray }
-$modelInput = Read-Host 'Enter para aceitar, ou digite os modelos separados por virgula'
-if ([string]::IsNullOrWhiteSpace($modelInput)) { $modelInput = $modelDefault }
+$modelInput = Read-Default 'Modelos permitidos, separados por virgula' $modelDefault
 $allowedModels = @($modelInput.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
 if ($allowedModels.Count -eq 0) { throw 'A lista de modelos nao pode ficar vazia.' }
 foreach ($modelName in $allowedModels) {
@@ -456,8 +452,11 @@ $resolvedAgyPath = $agyPath
 if ($existingConfig -and $agyPath -eq 'agy' -and $existingConfig.agyPath) { $resolvedAgyPath = [string]$existingConfig.agyPath }
 $agySettings = ''
 if ($existingConfig -and $existingConfig.agySettings) { $agySettings = [string]$existingConfig.agySettings }
-$settingsInput = Read-Default 'Caminho de settings.json do agy (opcional; Enter mantem)' $agySettings
-if ($settingsInput) {
+$settingsInput = Read-Default 'Caminho de settings.json do agy (opcional; Enter mantem; "-" remove)' $agySettings
+if ($settingsInput -eq '-') {
+  $settingsInput = ''
+}
+elseif ($settingsInput) {
   $settingsInput = [Environment]::ExpandEnvironmentVariables($settingsInput.Trim('"'))
   if (-not (Test-Path -LiteralPath $settingsInput -PathType Leaf)) {
     Write-Host 'Arquivo de settings nao encontrado; a configuracao opcional sera ignorada.' -ForegroundColor Yellow
@@ -469,6 +468,7 @@ if ($settingsInput) {
 $agyMode = if ($existingConfig -and $existingConfig.agyMode) { [string]$existingConfig.agyMode } else { 'accept-edits' }
 $agyPromptFlag = if ($existingConfig -and $existingConfig.agyPromptFlag) { [string]$existingConfig.agyPromptFlag } else { '--print' }
 $agyTimeoutSeconds = if ($existingConfig -and $existingConfig.agyTimeoutSeconds) { [int]$existingConfig.agyTimeoutSeconds } else { 900 }
+$daemonPort = if ($existingConfig -and $existingConfig.port) { [int]$existingConfig.port } else { 4891 }
 
 $config = [ordered]@{
   agyMode = $agyMode
@@ -477,7 +477,7 @@ $config = [ordered]@{
   agyTimeoutSeconds = $agyTimeoutSeconds
   allowedModels = $allowedModels
   listen = '127.0.0.1'
-  port = 4891
+  port = $daemonPort
   projects = $updatedProjects
 }
 if ($settingsInput) { $config.agySettings = $settingsInput }
@@ -488,20 +488,20 @@ Write-Host 'O daemon permanece preso a 127.0.0.1; o wizard nao oferece opcao par
 Write-Section '5/7 - iniciando e validando o daemon'
 $tokenPath = Join-Path $env:LOCALAPPDATA 'antigravity-bridge\token.txt'
 $keepExistingDaemon = $false
-$health = Test-DaemonHealth -TokenPath $tokenPath -Port 4891 -ExpectedProject $projectId
+$health = Test-DaemonHealth -TokenPath $tokenPath -Port $daemonPort -ExpectedProject $projectId
 if ($health -and -not $SkipStart) {
-  Write-Status 'Daemon' 'ATENCAO' "Ja existe um daemon respondendo na porta 4891 (versao $($health.version))."
+  Write-Status 'Daemon' 'ATENCAO' "Ja existe um daemon respondendo na porta $daemonPort (versao $($health.version))."
   $restartAnswer = Read-Default 'Encerrar esse daemon e iniciar a copia configurada por este wizard? (s/N)' 'N'
   if ($restartAnswer -match '^(s|sim|y|yes)$') {
     $token = [System.IO.File]::ReadAllText($tokenPath, [System.Text.Encoding]::UTF8).Trim()
     try {
-      Invoke-RestMethod -Uri 'http://127.0.0.1:4891/shutdown' -Method Post `
+      Invoke-RestMethod -Uri ("http://127.0.0.1:{0}/shutdown" -f $daemonPort) -Method Post `
         -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 3 | Out-Null
     }
     catch { Write-Host 'O daemon pode ja estar encerrando; aguardando a porta liberar.' -ForegroundColor DarkGray }
     for ($attempt = 0; $attempt -lt 10; $attempt++) {
       Start-Sleep -Seconds 1
-      $health = Test-DaemonHealth -TokenPath $tokenPath -Port 4891 -ExpectedProject $projectId
+      $health = Test-DaemonHealth -TokenPath $tokenPath -Port $daemonPort -ExpectedProject $projectId
       if (-not $health) { break }
     }
     if ($health) {
@@ -522,28 +522,27 @@ elseif ($health -and $SkipStart) {
 if (-not $health -and -not $SkipStart) {
   $startNow = Read-Default 'Deseja iniciar o daemon agora? (S/n)' 'S'
   if ($startNow -match '^(s|sim|y|yes)$') {
-    $launcher = Join-Path $InstallPath 'start-daemon.bat'
-    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
-      throw "Launcher do daemon nao encontrado: $launcher"
+    $launcherVbs = Join-Path $InstallPath 'start-daemon.vbs'
+    if (-not (Test-Path -LiteralPath $launcherVbs -PathType Leaf)) {
+      throw "Launcher do daemon nao encontrado: $launcherVbs"
     }
-    # O VBS e o caminho de inicializacao testado do projeto. Inclui o diretorio
-    # do Node detectado no PATH deste processo para que node.exe seja localizado.
+    # Chama wscript.exe diretamente para evitar corrupcao de caminho Unicode pelo cmd.exe.
     $oldPath = $env:Path
     try {
       $nodeDirectory = Split-Path -Parent $nodePath
       if ($nodeDirectory) { $env:Path = "$nodeDirectory;$oldPath" }
-      $cmdArgs = '/d /c ""{0}""' -f $launcher
-      $launcherProcess = Start-Process -FilePath $env:ComSpec -ArgumentList $cmdArgs `
-        -WorkingDirectory $InstallPath -WindowStyle Hidden -Wait -PassThru
+      $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+      $launcherProcess = Start-Process -FilePath $wscriptExe -ArgumentList ('"{0}"' -f $launcherVbs) `
+        -WorkingDirectory $InstallPath -Wait -PassThru
       if ($launcherProcess.ExitCode -ne 0) {
-        throw "start-daemon.bat terminou com codigo $($launcherProcess.ExitCode)."
+        throw "start-daemon.vbs terminou com codigo $($launcherProcess.ExitCode)."
       }
     }
     finally { $env:Path = $oldPath }
     $health = $null
     for ($attempt = 0; $attempt -lt 15 -and -not $health; $attempt++) {
       Start-Sleep -Seconds 1
-      $health = Test-DaemonHealth -TokenPath $tokenPath -Port 4891 -ExpectedProject $projectId
+      $health = Test-DaemonHealth -TokenPath $tokenPath -Port $daemonPort -ExpectedProject $projectId
     }
     if ($health -and ($health.projects -contains $projectId)) {
       Write-Status 'Daemon' 'OK' "Saude confirmada. Versao: $($health.version); projetos: $($health.projects -join ', ')."
@@ -561,7 +560,7 @@ elseif ($SkipStart -and -not $health) {
   Write-Status 'Daemon' 'ATENCAO' 'Inicio ignorado por parametro. Execute daemon\start-daemon.bat para iniciar.'
 }
 elseif ($health) {
-  Write-Status 'Daemon' 'ATENCAO' 'Nenhuma instancia nova iniciada. Verifique a porta 4891 e a pasta de configuracao ativa.'
+  Write-Status 'Daemon' 'ATENCAO' "Nenhuma instancia nova iniciada. Verifique a porta $daemonPort e a pasta de configuracao ativa."
 }
 
 Write-Section '6/7 - SSH seguro (opcional)'
@@ -578,18 +577,16 @@ Write-Section '7/7 - inicializacao automatica e proximo passo'
 if (-not $SkipStartup -and -not $keepExistingDaemon) {
   $startupAnswer = Read-Default 'Iniciar o daemon automaticamente quando voce entrar no Windows? (S/n)' 'S'
   if ($startupAnswer -match '^(s|sim|y|yes)$') {
-    $startupScript = Join-Path $InstallPath 'install-startup.bat'
+    $startupScript = Join-Path $InstallPath 'install-startup.ps1'
     if (-not (Test-Path -LiteralPath $startupScript -PathType Leaf)) {
       throw "Instalador de Startup nao encontrado: $startupScript"
     }
-    $startupArgs = '/d /c ""{0}""' -f $startupScript
-    $startupProcess = Start-Process -FilePath $env:ComSpec -ArgumentList $startupArgs `
-      -WorkingDirectory $InstallPath -WindowStyle Hidden -Wait -PassThru
-    if ($startupProcess.ExitCode -eq 0) {
+    try {
+      & $startupScript
       $startupFile = Join-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup') 'ArpejoBridgeDaemon.lnk'
       Write-Status 'Startup' 'OK' $startupFile
     }
-    else { Write-Status 'Startup' 'FALTA' "install-startup.bat terminou com codigo $($startupProcess.ExitCode)." }
+    catch { Write-Status 'Startup' 'FALTA' "install-startup.ps1 falhou: $($_.Exception.Message)" }
   }
   else { Write-Status 'Startup' 'ATENCAO' 'Nao instalado. Voce pode usar daemon\install-startup.bat depois.' }
 }
@@ -600,7 +597,8 @@ Write-Host ''
 Write-Host 'CONFIGURACAO WINDOWS CONCLUIDA' -ForegroundColor Green
 Write-Host "Daemon: $InstallPath\bridge-daemon.js"
 Write-Host "Config: $configPath"
-Write-Host "Monitor: http://127.0.0.1:4891/"
+Write-Host "Monitor: http://127.0.0.1:$daemonPort/ (cole o token de $tokenPath)"
+Write-Host "Logs do daemon: $env:LOCALAPPDATA\antigravity-bridge\daemon.log"
 Write-Host "Usuario Windows: $env:USERNAME"
 if ($tailscaleIp -match '^100\.') {
   Write-Host "IP Tailscale deste PC: $tailscaleIp"
@@ -610,13 +608,11 @@ else { $bridgeTarget = "$env:USERNAME@IP_TAILSCALE_DO_PC" }
 Write-Host ''
 Write-Host 'Proximos passos - VM Linux do Muse:' -ForegroundColor Cyan
 Write-Host '  1. A chave publica deveria ter sido preparada ANTES deste wizard e colada na etapa SSH.'
-Write-Host '  2. Na VM, definir BRIDGE_TARGET e BRIDGE_KEY com os valores abaixo.'
+Write-Host '  2. Na VM, defina as variaveis:'
+Write-Host "     export BRIDGE_TARGET='$bridgeTarget'" -ForegroundColor Cyan
+Write-Host '     export BRIDGE_KEY="$HOME/.ssh/id_ed25519_arpejo"' -ForegroundColor Cyan
 Write-Host '  3. Se sua VM usa um proxy SSH do runtime, preserve BRIDGE_PROXY e a configuracao ja existente.'
-Write-Host '  4. Validar SSH com hostname antes de usar o fluxo normal.'
+Write-Host '  4. Validar SSH com: ssh -i "$BRIDGE_KEY" "$BRIDGE_TARGET" hostname'
 Write-Host '  5. Fazer um despacho de escrita em branch descartavel somente depois do teste de leitura.'
-Write-Host ''
-Write-Host 'Copie e cole na VM do Muse:' -ForegroundColor Cyan
-Write-Host "  export BRIDGE_TARGET='$bridgeTarget'"
-Write-Host '  export BRIDGE_KEY="$HOME/.ssh/id_ed25519"'
 Write-Host ''
 Write-Host 'Importante: o wizard nao instala Tailscale, Node ou agy, nao autentica o Google e nao amplia a allow-list do agy. O passo SSH pode habilitar o recurso OpenSSH do Windows e alterar sshd/firewall somente apos confirmacao e UAC.' -ForegroundColor Yellow
