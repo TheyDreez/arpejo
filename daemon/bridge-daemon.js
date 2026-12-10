@@ -26,14 +26,26 @@ const TOKEN_FILE = path.join(BASE_DIR, 'token.txt');
 const PID_FILE = path.join(BASE_DIR, 'daemon.pid');
 const ACTIVITY_FILE = path.join(BASE_DIR, 'activity.jsonl');
 
-const BLOCKED_BRANCHES = new Set(['main', 'master']);
+const BLOCKED_BRANCHES = new Set(['main', 'master', 'head']);
 const SAFE_BRANCH = /^[A-Za-z0-9._/-]+$/;
+
+// A trava de branch e case-insensitive: no NTFS do Windows, "MAIN"
+// e "Main" resolvem para a mesma ref que "main". Bloqueia tambem
+// HEAD, refs/ e origin/ e nomes terminando em / ou .lock.
+function isBlockedBranch(branch) {
+  const lower = String(branch || '').toLowerCase();
+  if (BLOCKED_BRANCHES.has(lower)) return true;
+  if (lower.startsWith('refs/') || lower.startsWith('origin/')) return true;
+  if (lower.endsWith('/') || lower.endsWith('.lock')) return true;
+  return false;
+}
 const SAFE_MODEL = /^[A-Za-z0-9._:/-]+$/;
 const MAX_PROMPT_CHARS = 20000;
 const MAX_BODY_BYTES = 1_000_000;
 const MAX_OUTPUT_CHARS = 8000;
 
 const busyProjects = new Set();
+const busyPaths = new Set();
 const activityEvents = [];
 
 function scrubText(text, maxLen = 600) {
@@ -58,7 +70,7 @@ function recordActivity(entry) {
     diffStat: scrubText(entry.diffStat || '', 800),
     summary: scrubText(entry.summary || '', 800),
     error: scrubText(entry.error || '', 400),
-    exitCode: entry.exitCode !== undefined ? entry.exitCode : null,
+    exitCode: Number.isInteger(entry.exitCode) ? entry.exitCode : null,
     durationMs: entry.durationMs || null
   };
   const idx = activityEvents.findIndex((x) => x.id === clean.id);
@@ -76,12 +88,23 @@ function recordActivity(entry) {
   return clean;
 }
 
+const ERROR_LOG_FILE = path.join(BASE_DIR, 'daemon-error.log');
+
 function log(msg) {
-  console.log(`[bridge-daemon] ${new Date().toISOString()} ${msg}`);
+  const line = `[bridge-daemon] ${new Date().toISOString()} ${msg}`;
+  console.log(line);
+  // start-daemon.vbs descarta stdout/stderr, entao o diagnostico
+  // tambem vai para arquivo; sem isso, falhas do daemon sao invisiveis.
+  try {
+    fs.appendFileSync(ERROR_LOG_FILE, `${line}\n`, 'utf8');
+  } catch {
+    // ignore log append failure
+  }
 }
 
 function loadConfig() {
-  const raw = fs.readFileSync(CONFIG_FILE, 'utf8');
+  let raw = fs.readFileSync(CONFIG_FILE, 'utf8');
+  if (raw.charCodeAt(0) === 0xFEFF) raw = raw.slice(1);
   const cfg = JSON.parse(raw);
   const projects = new Map();
   for (const p of cfg.projects || []) {
@@ -95,7 +118,11 @@ function loadConfig() {
 function loadOrCreateToken() {
   fs.mkdirSync(BASE_DIR, { recursive: true });
   if (fs.existsSync(TOKEN_FILE)) {
-    return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    const existing = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    // Token vazio ou curto autenticaria qualquer requisicao com
+    // "Bearer " vazio; regenere em vez de aceitar um token invalido.
+    if (existing.length >= 64) return existing;
+    log('token.txt vazio ou curto; gerando um token novo.');
   }
   const token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(TOKEN_FILE, `${token}\n`, 'utf8');
@@ -151,7 +178,14 @@ function resolveAgyBinary(cfg) {
 // morre ou apos o teto de 3s, para nao travar o daemon.
 function killProcessTree(child, done) {
   let called = false;
-  const once = () => { if (!called) { called = true; done(); } };
+  let timer = null;
+  const once = () => {
+    if (!called) {
+      called = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      done();
+    }
+  };
   if (!child || child.pid === undefined) { once(); return; }
   try {
     const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
@@ -166,7 +200,7 @@ function killProcessTree(child, done) {
       try { child.kill('SIGKILL'); } catch {}
       once();
     });
-    setTimeout(once, 3000);
+    timer = setTimeout(once, 3000);
   } catch {
     try { child.kill('SIGKILL'); } catch {}
     once();
@@ -192,9 +226,12 @@ function runCommand(cmd, args, { cwd, timeoutMs = 60000 } = {}) {
 
     let child;
     try {
+      // No Node 22+ (pos-CVE-2024-27980), spawn de .cmd/.bat com
+      // shell: false lanca EINVAL. Use shell apenas nesse fallback.
+      const useShell = /\.cmd$/i.test(cmd) || /\.bat$/i.test(cmd);
       child = spawn(cmd, args, {
         cwd,
-        shell: false,
+        shell: useShell,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -240,7 +277,7 @@ function runCommand(cmd, args, { cwd, timeoutMs = 60000 } = {}) {
 }
 
 async function gitStatus(projectPath) {
-  const res = await runCommand('git', ['status', '--porcelain'], { cwd: projectPath });
+  const res = await runCommand('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], { cwd: projectPath });
   if (res.code !== 0) return null;
   return res.stdout
     .split(/\r?\n/)
@@ -294,14 +331,28 @@ function readJsonBody(req) {
 }
 
 function isAuthorized(req, expectedToken) {
+  if (!expectedToken) return false;
   const auth = String(req.headers.authorization || '');
   if (!auth.startsWith('Bearer ')) return false;
   return timingSafeEqualStr(auth.slice(7).trim(), expectedToken);
 }
 
+// Rede de seguranca: uma rejeicao nao tratada (ex.: loadConfig falhando
+// dentro de um handler async) derrubaria o processo no Node 22+.
+// Registre e continue em vez de encerrar o daemon.
+process.on('unhandledRejection', (err) => {
+  log(`rejeicao nao tratada: ${err && err.message ? err.message : err}`);
+});
+
 function startServer() {
   fs.mkdirSync(BASE_DIR, { recursive: true });
-  const { cfg } = loadConfig();
+  let cfg;
+  try {
+    ({ cfg } = loadConfig());
+  } catch (err) {
+    console.error(`ERRO: nao foi possivel carregar ${CONFIG_FILE}: ${err.message}`);
+    process.exit(2);
+  }
   const host = String(cfg.listen || '127.0.0.1').trim();
   const port = Number(cfg.port || 4891);
   if (host !== '127.0.0.1') {
@@ -358,7 +409,14 @@ function startServer() {
     }
 
     if (method === 'GET' && urlPath === '/health') {
-      const { cfg: freshCfg, projects } = loadConfig();
+      let freshCfg;
+      let projects;
+      try {
+        ({ cfg: freshCfg, projects } = loadConfig());
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: `configuracao invalida: ${err.message}` });
+        return;
+      }
       const agyBin = resolveAgyBinary(freshCfg);
       sendJson(res, 200, {
         ok: true,
@@ -374,7 +432,16 @@ function startServer() {
       sendJson(res, 200, { ok: true, summary: 'encerrando' });
       log('shutdown solicitado; encerrando');
       setTimeout(() => {
+        // server.close() sozinho aguarda conexoes keep-alive (o monitor
+        // faz polling a cada 1,2s) e pode nunca encerrar. Feche as
+        // conexoes ativas, apague o PID e garanta a saida com fallback.
+        try {
+          if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+          else if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+        } catch {}
+        try { fs.unlinkSync(PID_FILE); } catch {}
         server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 2000);
       }, 150);
       return;
     }
@@ -390,7 +457,14 @@ function startServer() {
       return;
     }
 
-    const { cfg: freshCfg, projects } = loadConfig();
+    let freshCfg;
+    let projects;
+    try {
+      ({ cfg: freshCfg, projects } = loadConfig());
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: `configuracao invalida: ${err.message}` });
+      return;
+    }
     const projectId = String(data.project || '').trim();
     const branch = String(data.branch || '').trim();
     const model = data.model ? String(data.model).trim() : null;
@@ -403,7 +477,7 @@ function startServer() {
     }
     if (
       !branch ||
-      BLOCKED_BRANCHES.has(branch) ||
+      isBlockedBranch(branch) ||
       branch.includes('..') ||
       !SAFE_BRANCH.test(branch) ||
       branch.startsWith('-') ||
@@ -422,12 +496,20 @@ function startServer() {
       return;
     }
 
-    if (busyProjects.has(projectId)) {
+    // O lock e pelo caminho canonico do repositorio, nao so pelo ID:
+    // dois projetos na allowlist apontando para a mesma pasta (ou
+    // subpasta do mesmo repo) nao podem rodar em paralelo na mesma arvore.
+    const repoPath = project.path;
+    let canonicalPath;
+    try { canonicalPath = fs.realpathSync(repoPath); } catch { canonicalPath = path.resolve(repoPath); }
+
+    if (busyProjects.has(projectId) || busyPaths.has(canonicalPath)) {
       sendJson(res, 409, { ok: false, error: `projeto ocupado com outro despacho em andamento: ${projectId}` });
       return;
     }
 
     busyProjects.add(projectId);
+    busyPaths.add(canonicalPath);
     const evtId = crypto.randomBytes(6).toString('hex');
     const startedAt = Date.now();
     recordActivity({
@@ -440,7 +522,6 @@ function startServer() {
       promptPreview: prompt
     });
     try {
-      const repoPath = project.path;
       if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
         recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: `diretorio nao encontrado`, durationMs: Date.now() - startedAt });
         sendJson(res, 500, { ok: false, error: `diretorio nao encontrado: ${repoPath}` });
@@ -501,7 +582,10 @@ function startServer() {
         agyArgs.push('--settings', agySettings);
       }
       const promptFlag = String(freshCfg.agyPromptFlag || '--print').trim();
-      agyArgs.push(promptFlag, prompt);
+      // Um prompt iniciando com - pode ser interpretado como flag da CLI.
+      // Prefixar com um espaco impede isso sem mudar o sentido do prompt.
+      const safePrompt = prompt.startsWith('-') ? ` ${prompt}` : prompt;
+      agyArgs.push(promptFlag, safePrompt);
 
       const timeoutSec = Math.max(30, Number(freshCfg.agyTimeoutSeconds) || 900);
       log(`dispatch ${projectId}@${branch} model=${model || 'padrao'} bin=${agyBin}`);
@@ -515,6 +599,24 @@ function startServer() {
 
       const diffStatRes = await runCommand('git', ['diff', '--stat'], { cwd: repoPath });
       const finalBranch = await gitBranch(repoPath);
+      // A trava de main/master vale na entrada, mas o agente pode trocar
+      // de branch depois de iniciar. Falhe se ele terminou em uma branch bloqueada.
+      if (isBlockedBranch(finalBranch)) {
+        recordActivity({
+          id: evtId,
+          source: 'antigravity-dispatch',
+          project: projectId,
+          branch: finalBranch,
+          model: model || 'padrao',
+          status: 'error',
+          promptPreview: prompt,
+          error: `o agente mudou para uma branch bloqueada: ${finalBranch}`,
+          exitCode: agyRes.code,
+          durationMs: Date.now() - startedAt
+        });
+        sendJson(res, 500, { ok: false, error: `o agente mudou para uma branch bloqueada: ${finalBranch}` });
+        return;
+      }
       const finalChanged = (await gitStatus(repoPath)) || [];
       recordActivity({
         id: evtId,
@@ -542,15 +644,23 @@ function startServer() {
       });
     } finally {
       busyProjects.delete(projectId);
+      busyPaths.delete(canonicalPath);
     }
   });
 
   server.listen(port, host, () => {
     fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
-    const { projects } = loadConfig();
+    let projectNames = [];
+    try {
+      const { projects } = loadConfig();
+      projectNames = [...projects.keys()].sort();
+    } catch (err) {
+      log(`aviso: nao foi possivel reler a configuracao na inicializacao (${err.message})`);
+      projectNames = (cfg.projects || []).map((p) => p.id).filter(Boolean).sort();
+    }
     log(`bridge-daemon ${VERSION} ativo em http://${host}:${port} (somente loopback)`);
     log(`token em ${TOKEN_FILE} (nao compartilhe o conteudo)`);
-    log(`projetos autorizados: ${[...projects.keys()].sort().join(', ')}`);
+    log(`projetos autorizados: ${projectNames.join(', ')}`);
   });
 }
 

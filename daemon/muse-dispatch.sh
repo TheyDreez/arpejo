@@ -48,7 +48,9 @@ payload = {"project": project, "branch": branch, "prompt": prompt}
 if model:
     payload["model"] = model
 with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(payload, f, ensure_ascii=False)
+    # ensure_ascii=True: o payload sai so com ASCII (\uXXXX para acentos),
+    # entao o PowerShell 5.1 nao corrompe caracteres PT-BR ao ler o arquivo.
+    json.dump(payload, f, ensure_ascii=True)
 PYEOF
 
 scp "${SSH_ARGS[@]}" -- "$TMP" "$BRIDGE_TARGET:ag-bridge-payload-${ID}.json"
@@ -56,11 +58,12 @@ scp "${SSH_ARGS[@]}" -- "$TMP" "$BRIDGE_TARGET:ag-bridge-payload-${ID}.json"
 PS=$(cat <<EOF
 \$ErrorActionPreference='Stop'
 \$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 \$payloadFile = Join-Path \$env:USERPROFILE 'ag-bridge-payload-${ID}.json'
 try {
   \$token = (Get-Content "\$env:LOCALAPPDATA\\antigravity-bridge\\token.txt" -Raw).Trim()
-  \$payload = Get-Content \$payloadFile -Raw
-  \$resp = Invoke-RestMethod -Uri 'http://127.0.0.1:4891/dispatch' -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer \$token" } -Body \$payload -TimeoutSec ${TIMEOUT}
+  \$payload = [System.IO.File]::ReadAllText(\$payloadFile, [System.Text.Encoding]::UTF8)
+  \$resp = Invoke-RestMethod -Uri 'http://127.0.0.1:4891/dispatch' -Method Post -ContentType 'application/json; charset=utf-8' -Headers @{ Authorization = "Bearer \$token" } -Body \$payload -TimeoutSec ${TIMEOUT}
   \$resp | ConvertTo-Json -Depth 10 -Compress
 } catch {
   \$msg = \$_.ErrorDetails.Message

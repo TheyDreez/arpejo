@@ -88,7 +88,11 @@ function Invoke-SshSetup([string]$TailscaleIp) {
   $publicKey = ''
   $keyPattern = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[A-Za-z0-9-]+|sk-ssh-ed25519@openssh\.com)\s+[A-Za-z0-9+/=]+(\s+[^"\r\n]+)?$'
   while ($publicKey -notmatch $keyPattern) {
-    $publicKey = (Read-Host 'Cole a CHAVE PUBLICA SSH da VM do Muse (nao cole uma chave privada)').Trim()
+    $publicKey = (Read-Host 'Cole a CHAVE PUBLICA SSH da VM do Muse (nao cole uma chave privada; Enter vazio ou "sair" para pular)').Trim()
+    if ([string]::IsNullOrWhiteSpace($publicKey) -or $publicKey -match '^(sair|skip|pular)$') {
+      Write-Status 'SSH' 'ATENCAO' 'Configuracao SSH pulada. Rode scripts\setup-ssh-tailscale.ps1 depois se precisar.'
+      return $false
+    }
     if ($publicKey -notmatch $keyPattern) {
       Write-Host 'Formato de chave publica nao reconhecido. Gere/obtenha a chave na VM e cole a linha publica completa.' -ForegroundColor Yellow
     }
@@ -204,7 +208,7 @@ function Test-DaemonHealth([string]$TokenPath, [int]$Port, [string]$ExpectedProj
   catch { return $null }
 }
 
-Write-Section 'ARPEJO — assistente de configuracao'
+Write-Section 'ARPEJO - assistente de configuracao'
 if ($SshOnly) {
   Write-Host 'Modo basico: configurando somente o acesso Muse -> Windows via SSH/Tailscale.'
 }
@@ -229,7 +233,7 @@ else {
 }
 
 if (-not $SshOnly) {
-Write-Section '1/7 — verificando dependencias'
+Write-Section '1/7 - verificando dependencias'
 $nodePath = Get-CommandPath @('node.exe', 'node')
 $nodeOk = $false
 if ($nodePath) {
@@ -252,7 +256,7 @@ $agyOk = [bool]$agyPath
 if ($agyPath) {
   $agyVersion = 'CLI encontrada'
   try { $agyVersion = (& $agyPath --version 2>&1 | Select-Object -First 1).ToString().Trim() } catch {}
-  Write-Status 'Antigravity CLI' 'OK' "$agyVersion — $agyPath"
+  Write-Status 'Antigravity CLI' 'OK' "$agyVersion - $agyPath"
   Write-Status 'Login Google' 'ATENCAO' 'A presenca da CLI nao confirma autenticacao; rode agy no terminal do desktop e conclua o login.'
 }
 else {
@@ -270,7 +274,7 @@ $tailscalePath = Get-CommandPath @('tailscale.exe', 'tailscale')
 $tailscaleIp = $null
 if ($tailscalePath) {
   try { $tailscaleIp = (& $tailscalePath ip -4 2>$null | Select-Object -First 1).ToString().Trim() } catch {}
-  if ($tailscaleIp -match '^100\.') { Write-Status 'Tailscale' 'OK' "Conectado — IP $tailscaleIp" }
+  if ($tailscaleIp -match '^100\.') { Write-Status 'Tailscale' 'OK' "Conectado - IP $tailscaleIp" }
   else { Write-Status 'Tailscale' 'ATENCAO' 'Instalado, mas sem IP Tailscale ativo. Entre na mesma tailnet da VM.' }
 }
 else { Write-Status 'Tailscale' 'FALTA' 'Instale em https://tailscale.com/download/windows.' }
@@ -278,10 +282,10 @@ else { Write-Status 'Tailscale' 'FALTA' 'Instale em https://tailscale.com/downlo
 $sshd = Get-Service -Name sshd -ErrorAction SilentlyContinue
 if ($sshd -and $sshd.Status -eq 'Running') { Write-Status 'OpenSSH Server' 'OK' 'Servico sshd em execucao.' }
 elseif ($sshd) { Write-Status 'OpenSSH Server' 'ATENCAO' "Servico encontrado, estado: $($sshd.Status)." }
-else { Write-Status 'OpenSSH Server' 'ATENCAO' 'Ainda nao instalado. O wizard nao altera o servico nem o firewall.' }
+else { Write-Status 'OpenSSH Server' 'ATENCAO' 'Ainda nao instalado. O passo 6/7 pode instalar e endurecer o OpenSSH, apos sua confirmacao e UAC.' }
 
 if ($SshOnly) {
-  Write-Section 'Modo basico — Muse direto via SSH/Tailscale'
+  Write-Section 'Modo basico - Muse direto via SSH/Tailscale'
   $sshConfigured = Invoke-SshSetup -TailscaleIp $tailscaleIp
   Write-Host "Usuario Windows: $env:USERNAME"
   if ($tailscaleIp -match '^100\.') {
@@ -307,9 +311,11 @@ if (-not $agyOk) {
   exit 4
 }
 
-Write-Section '2/7 — escolhendo o projeto'
+Write-Section '2/7 - escolhendo o projeto'
 Write-Host 'Procurando repositorios Git neste PC...'
-$discovered = Find-GitRepos
+# @(...) mantem o resultado como array mesmo com 0 ou 1 repo.
+# Sem isso, 1 repo vira string escalar e $discovered[0] vira 'C'.
+$discovered = @(Find-GitRepos)
 $repoPath = ''
 if ($discovered.Count -gt 0) {
   Write-Host ''
@@ -347,6 +353,13 @@ while (-not $repoRoot) {
   }
   try {
     Push-Location -LiteralPath $repoPath
+    # O git escreve o caminho em UTF-8, mas o PowerShell 5.1 decodifica
+    # a saida de programas nativos com [Console]::OutputEncoding (CP850
+    # no Windows PT-BR). Sem ajustar para UTF-8, "Area de Trabalho"
+    # vira mojibake e o Resolve-Path falha, rejeitando um repo valido.
+    $prevOutputEncoding = $null
+    try { $prevOutputEncoding = [Console]::OutputEncoding } catch {}
+    try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
     try {
       $gitOut = & $gitPath rev-parse --show-toplevel 2>$null
       $gitCode = $LASTEXITCODE
@@ -354,7 +367,10 @@ while (-not $repoRoot) {
       if ($gitCode -ne 0 -or [string]::IsNullOrWhiteSpace($repoRoot)) { $repoRoot = $null }
       else { $repoRoot = (Resolve-Path -LiteralPath $repoRoot).Path }
     }
-    finally { Pop-Location }
+    finally {
+      if ($prevOutputEncoding) { try { [Console]::OutputEncoding = $prevOutputEncoding } catch {} }
+      Pop-Location
+    }
   }
   catch { $repoRoot = $null }
   if (-not $repoRoot) {
@@ -365,7 +381,15 @@ while (-not $repoRoot) {
 $repoPath = (Resolve-Path -LiteralPath $repoPath).Path
 Write-Status 'Repositorio' 'OK' "Diretorio selecionado: $repoPath | raiz Git: $repoRoot"
 
-$defaultId = (Split-Path -Leaf $repoPath) -replace '[^A-Za-z0-9_-]', '-'
+# Normaliza diacriticos (Area -> Area, acao -> acao) e colapsa hifens
+# repetidos, para nomes de pasta com acento nao virarem hifens duplos.
+$leafName = Split-Path -Leaf $repoPath
+$decomposed = $leafName.Normalize([System.Text.NormalizationForm]::FormD)
+$withoutDiacritics = -join ($decomposed.ToCharArray() | Where-Object {
+  [System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne [System.Globalization.UnicodeCategory]::NonSpacingMark
+})
+$defaultId = $withoutDiacritics -replace '[^A-Za-z0-9_-]', '-'
+$defaultId = $defaultId -replace '-{2,}', '-'
 $defaultId = $defaultId.Trim('-')
 if ($defaultId.Length -gt 40) { $defaultId = $defaultId.Substring(0, 40).Trim('-') }
 if ($defaultId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') { $defaultId = '' }
@@ -383,7 +407,7 @@ while (-not (Test-BranchName $branch)) {
   if (-not (Test-BranchName $branch)) { Write-Host 'Branch invalida ou protegida. Use, por exemplo, feat/minha-tarefa.' -ForegroundColor Yellow }
 }
 
-Write-Section '3/7 — preparando os arquivos locais'
+Write-Section '3/7 - preparando os arquivos locais'
 $InstallPath = [Environment]::ExpandEnvironmentVariables($InstallPath)
 if (-not [System.IO.Path]::IsPathRooted($InstallPath)) { throw 'InstallPath precisa ser absoluto.' }
 New-Item -ItemType Directory -Path $InstallPath -Force | Out-Null
@@ -392,7 +416,7 @@ foreach ($file in $requiredFiles) {
 }
 Write-Status 'Arquivos' 'OK' "Daemon copiado para $InstallPath"
 
-Write-Section '4/7 — configurando a allowlist'
+Write-Section '4/7 - configurando a allowlist'
 $configPath = Join-Path $InstallPath 'allowed-projects.json'
 $existingConfig = $null
 if (Test-Path $configPath) {
@@ -407,7 +431,10 @@ $existingModels = @()
 if ($existingConfig -and $existingConfig.allowedModels) { $existingModels = @($existingConfig.allowedModels) }
 $modelDefault = if ($existingModels.Count -gt 0) { $existingModels -join ',' } else { $defaultModels -join ',' }
 Write-Host 'Informe os IDs exatos de modelo aceitos pela sua instalacao do agy.' -ForegroundColor DarkGray
-$modelInput = Read-Default 'Modelos permitidos, separados por virgula' $modelDefault
+Write-Host 'Modelos padrao:' -ForegroundColor DarkGray
+foreach ($modelLine in ($modelDefault -split ',')) { Write-Host ("  - " + $modelLine.Trim()) -ForegroundColor DarkGray }
+$modelInput = Read-Host 'Enter para aceitar, ou digite os modelos separados por virgula'
+if ([string]::IsNullOrWhiteSpace($modelInput)) { $modelInput = $modelDefault }
 $allowedModels = @($modelInput.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
 if ($allowedModels.Count -eq 0) { throw 'A lista de modelos nao pode ficar vazia.' }
 foreach ($modelName in $allowedModels) {
@@ -455,10 +482,10 @@ $config = [ordered]@{
 }
 if ($settingsInput) { $config.agySettings = $settingsInput }
 Write-JsonNoBom -Path $configPath -Value $config
-Write-Status 'Configuracao' 'OK' "$configPath — $($updatedProjects.Count) projeto(s) autorizado(s)."
+Write-Status 'Configuracao' 'OK' "$configPath - $($updatedProjects.Count) projeto(s) autorizado(s)."
 Write-Host 'O daemon permanece preso a 127.0.0.1; o wizard nao oferece opcao para expor a porta na rede.' -ForegroundColor DarkGray
 
-Write-Section '5/7 — iniciando e validando o daemon'
+Write-Section '5/7 - iniciando e validando o daemon'
 $tokenPath = Join-Path $env:LOCALAPPDATA 'antigravity-bridge\token.txt'
 $keepExistingDaemon = $false
 $health = Test-DaemonHealth -TokenPath $tokenPath -Port 4891 -ExpectedProject $projectId
@@ -537,7 +564,7 @@ elseif ($health) {
   Write-Status 'Daemon' 'ATENCAO' 'Nenhuma instancia nova iniciada. Verifique a porta 4891 e a pasta de configuracao ativa.'
 }
 
-Write-Section '6/7 — SSH seguro (opcional)'
+Write-Section '6/7 - SSH seguro (opcional)'
 if (-not $SkipSshSetup) {
   $sshAnswer = Read-Default 'Deseja configurar OpenSSH Server para a VM do Muse? Isso altera sshd/firewall e exige elevacao. (s/N)' 'N'
   if ($sshAnswer -match '^(s|sim|y|yes)$') {
@@ -547,7 +574,7 @@ if (-not $SkipSshSetup) {
 }
 else { Write-Status 'SSH' 'ATENCAO' 'Ignorado por parametro.' }
 
-Write-Section '7/7 — inicializacao automatica e proximo passo'
+Write-Section '7/7 - inicializacao automatica e proximo passo'
 if (-not $SkipStartup -and -not $keepExistingDaemon) {
   $startupAnswer = Read-Default 'Iniciar o daemon automaticamente quando voce entrar no Windows? (S/n)' 'S'
   if ($startupAnswer -match '^(s|sim|y|yes)$') {
@@ -581,11 +608,15 @@ if ($tailscaleIp -match '^100\.') {
 }
 else { $bridgeTarget = "$env:USERNAME@IP_TAILSCALE_DO_PC" }
 Write-Host ''
-Write-Host 'Proximos passos — VM Linux do Muse:' -ForegroundColor Cyan
+Write-Host 'Proximos passos - VM Linux do Muse:' -ForegroundColor Cyan
 Write-Host '  1. A chave publica deveria ter sido preparada ANTES deste wizard e colada na etapa SSH.'
 Write-Host '  2. Na VM, definir BRIDGE_TARGET e BRIDGE_KEY com os valores abaixo.'
 Write-Host '  3. Se sua VM usa um proxy SSH do runtime, preserve BRIDGE_PROXY e a configuracao ja existente.'
 Write-Host '  4. Validar SSH com hostname antes de usar o fluxo normal.'
 Write-Host '  5. Fazer um despacho de escrita em branch descartavel somente depois do teste de leitura.'
+Write-Host ''
+Write-Host 'Copie e cole na VM do Muse:' -ForegroundColor Cyan
+Write-Host "  export BRIDGE_TARGET='$bridgeTarget'"
+Write-Host '  export BRIDGE_KEY="$HOME/.ssh/id_ed25519"'
 Write-Host ''
 Write-Host 'Importante: o wizard nao instala Tailscale, Node ou agy, nao autentica o Google e nao amplia a allow-list do agy. O passo SSH pode habilitar o recurso OpenSSH do Windows e alterar sshd/firewall somente apos confirmacao e UAC.' -ForegroundColor Yellow

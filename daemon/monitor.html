@@ -317,7 +317,7 @@
       </div>
       <div class="stat">
         <div class="lbl">Host Local</div>
-        <div class="val">RTX 3090 · 24GB</div>
+        <div class="val">PC local</div>
       </div>
     </div>
 
@@ -426,7 +426,7 @@
                   '<span class="evt-title">' + esc(e.project || 'local') + (e.branch ? ' @ ' + esc(e.branch) : '') + '</span>' +
                   '<span>' +
                     (e.model ? '<span style="color:#7dd3fc;margin-right:10px;">' + esc(e.model) + '</span>' : '') +
-                    '<span class="tag ' + st + '">' + esc(st) + (e.exitCode !== undefined && e.exitCode !== null ? ' (exit ' + e.exitCode + ')' : '') + '</span>' +
+                    '<span class="tag ' + st + '">' + esc(st) + (e.exitCode !== undefined && e.exitCode !== null ? ' (exit ' + esc(e.exitCode) + ')' : '') + '</span>' +
                     '<span style="color:#94a3b8;margin-left:10px;">' + esc(fmtTime(e.ts)) + esc(dur) + '</span>' +
                   '</span>' +
                 '</div>' +
