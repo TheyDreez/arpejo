@@ -283,6 +283,17 @@
     @media (max-width: 780px) {
       .stats { grid-template-columns: repeat(2, 1fr); }
     }
+    body.tv-mode { padding: 32px 44px; }
+    body.tv-mode .wrap { max-width: 1680px; gap: 24px; }
+    body.tv-mode .brand h1 { font-size: 32px; }
+    body.tv-mode .brand small { font-size: 16px; }
+    body.tv-mode .stat .lbl { font-size: 15px; }
+    body.tv-mode .stat .val { font-size: 34px; }
+    body.tv-mode .evt-title { font-size: 20px; }
+    body.tv-mode .evt-prompt { font-size: 18px; }
+    body.tv-mode .evt-pre { font-size: 15px; max-height: 240px; }
+    body.tv-mode .feed-list { max-height: 70vh; }
+    body.tv-mode.connected .token-bar { display: none; }
   </style>
 </head>
 <body>
@@ -316,8 +327,8 @@
         <div class="val cyan" id="stat-total">0</div>
       </div>
       <div class="stat">
-        <div class="lbl">Host Local</div>
-        <div class="val">PC local</div>
+        <div class="lbl">Endpoint Local</div>
+        <div class="val" id="stat-host">127.0.0.1:4891</div>
       </div>
     </div>
 
@@ -342,10 +353,12 @@
 
   <script>
     function esc(s) {
-      return String(s || '')
+      return (s === null || s === undefined ? '' : String(s))
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function fmtTime(iso) {
@@ -357,6 +370,9 @@
     function getToken() {
       return sessionStorage.getItem('arpejo-token') || '';
     }
+
+    let isPolling = false;
+    let awaitingToken = false;
 
     function showTokenPrompt(msg) {
       const hint = document.getElementById('token-hint');
@@ -370,23 +386,31 @@
     }
 
     async function poll() {
+      if (isPolling) return;
       const dot = document.getElementById('status-dot');
       const pill = document.getElementById('pill-status');
       const stDaemon = document.getElementById('stat-daemon');
       const token = getToken();
       if (!token) {
-        showTokenPrompt();
+        if (!awaitingToken) {
+          awaitingToken = true;
+          showTokenPrompt();
+        }
         return;
       }
+      isPolling = true;
       try {
         const res = await fetch('/events', { cache: 'no-store', headers: { Authorization: 'Bearer ' + token } });
         if (res.status === 401) {
           sessionStorage.removeItem('arpejo-token');
+          document.body.classList.remove('connected');
+          awaitingToken = true;
           showTokenPrompt('Token invalido. Cole o token novamente.');
           return;
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
+        document.body.classList.add('connected');
 
         dot.classList.remove('offline');
         pill.textContent = 'LIVE · ' + (data.version || 'bridge');
@@ -443,6 +467,8 @@
         stDaemon.textContent = 'OFFLINE';
         stDaemon.className = 'val';
         document.getElementById('last-sync').textContent = 'Reconectando...';
+      } finally {
+        isPolling = false;
       }
     }
 
@@ -451,6 +477,7 @@
       const value = (input.value || '').trim();
       if (!value) return;
       sessionStorage.setItem('arpejo-token', value);
+      awaitingToken = false;
       input.value = '';
       document.getElementById('token-hint').textContent = 'Token salvo nesta sessão.';
       poll();
@@ -459,6 +486,10 @@
       if (e.key === 'Enter') document.getElementById('token-btn').click();
     });
 
+    if (new URLSearchParams(window.location.search).get('tv') === '1') {
+      document.body.classList.add('tv-mode');
+    }
+    document.getElementById('stat-host').textContent = window.location.host || '127.0.0.1:4891';
     poll();
     setInterval(poll, 1200);
   </script>

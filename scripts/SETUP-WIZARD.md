@@ -34,7 +34,7 @@ BRIDGE_KEY="$HOME/.ssh/id_ed25519" bash scripts/prepare-muse-vm.sh --no-tailscal
 
 Esse modo não configura nem substitui `BRIDGE_PROXY` ou `ProxyCommand`; apenas verifica/prepara o par de chaves e imprime a chave pública. Se a chave não existir, execute o helper em um terminal interativo para responder ao `ssh-keygen`.
 
-## 2. Executar no Windows — somente Muse direto
+## 2. Executar no Windows - somente Muse direto
 
 Se você quer apenas que o Muse acesse o Windows por SSH, não precisa instalar Node.js, Git nem Antigravity. Com a chave pública preparada no passo anterior, abra PowerShell na raiz do repositório Arpejo:
 
@@ -45,7 +45,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 
 O modo `-SshOnly` verifica o Tailscale do PC Windows, solicita a chave pública e chama `setup-ssh-tailscale.ps1` somente após confirmação e elevação UAC. Ele não instala o daemon Antigravity. A regra de firewall criada limita conexões SSH à faixa Tailscale `100.64.0.0/10`; a topologia de proxy deve encaminhar a conexão dentro desse escopo.
 
-## 3. Executar no Windows — ponte opcional Antigravity
+## 3. Executar no Windows - ponte opcional Antigravity
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
@@ -86,9 +86,9 @@ O wizard não instala Tailscale, Node.js, Git ou `agy`, não autentica contas Go
 
 ## Depois do wizard
 
-1. Se o daemon opcional foi configurado, abra `http://127.0.0.1:4891/` para conferir o monitor local.
+1. Se o daemon opcional foi configurado, abra `http://127.0.0.1:4891/` (ou `http://127.0.0.1:4891/?tv=1` para tela grande via HDMI/Cast Tab) e cole o token de `%LOCALAPPDATA%\antigravity-bridge\token.txt`. Logs de execucao ficam em `%LOCALAPPDATA%\antigravity-bridge\daemon.log`.
 2. Confirme que o `agy` foi autenticado no terminal do desktop antes de despachar para o Antigravity.
-3. Na VM, defina `BRIDGE_TARGET` com o usuário Windows e o endereço/alias de destino; defina `BRIDGE_KEY` com o caminho da chave privada local. Se o ambiente já fornece `BRIDGE_PROXY` ou um `ProxyCommand`, preserve-o.
+3. Na VM, defina `BRIDGE_TARGET` e `BRIDGE_KEY` (padrao `~/.ssh/id_ed25519_arpejo`) conforme impresso ao final do wizard. Se o ambiente já fornece `BRIDGE_PROXY` ou um `ProxyCommand`, preserve-o.
 4. Valide SSH com `ssh -i "$BRIDGE_KEY" "$BRIDGE_TARGET" hostname` antes de usar o fluxo normal.
 5. Configure `permissions.allow` no settings do `agy` com os comandos estritamente necessários. Não libere shells genéricos sem entender o alcance.
 6. Rode primeiro o teste de leitura e depois o despacho de escrita em uma branch descartável.
