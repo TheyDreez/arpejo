@@ -346,11 +346,15 @@ while (-not $repoRoot) {
     exit 3
   }
   try {
-    $gitOut = & $gitPath -C $repoPath rev-parse --show-toplevel 2>$null
-    $gitCode = $LASTEXITCODE
-    $repoRoot = ($gitOut | Select-Object -First 1)
-    if ($gitCode -ne 0 -or [string]::IsNullOrWhiteSpace($repoRoot)) { $repoRoot = $null }
-    else { $repoRoot = (Resolve-Path -LiteralPath $repoRoot).Path }
+    Push-Location -LiteralPath $repoPath
+    try {
+      $gitOut = & $gitPath rev-parse --show-toplevel 2>$null
+      $gitCode = $LASTEXITCODE
+      $repoRoot = ($gitOut | Select-Object -First 1)
+      if ($gitCode -ne 0 -or [string]::IsNullOrWhiteSpace($repoRoot)) { $repoRoot = $null }
+      else { $repoRoot = (Resolve-Path -LiteralPath $repoRoot).Path }
+    }
+    finally { Pop-Location }
   }
   catch { $repoRoot = $null }
   if (-not $repoRoot) {
