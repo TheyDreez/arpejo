@@ -1,7 +1,5 @@
 @echo off
-set "STARTUP=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
-set "TARGET=%STARTUP%\MuseBridgeDaemon.bat"
-echo @echo off > "%TARGET%"
-echo wscript.exe "%~dp0start-daemon.vbs" >> "%TARGET%"
-echo Instalado no Startup do Windows: %TARGET%
-pause
+setlocal
+set "SCRIPT_DIR=%~dp0"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%install-startup.ps1"
+exit /b %ERRORLEVEL%

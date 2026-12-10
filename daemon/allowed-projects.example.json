@@ -1,1 +1,34 @@
-{"_notes":["Copie este arquivo para allowed-projects.json e ajuste os caminhos locais.","listen deve permanecer sempre 127.0.0.1 por seguranca.","Nunca colocar main ou master como defaultBranch.","allowedModels: os IDs exatos da lista de modelos do agy no PC.","Se model vier vazio no despacho, o agy usa o modelo padrao dele.","agyMode e agyPromptFlag sao usados so pelo daemon Node; o daemon Python os ignora."],"agyMode":"accept-edits","agyPath":"C:\\Users\\<WINDOWS_USER>\\AppData\\Local\\agy\\bin\\agy.exe","agyPromptFlag":"--print","agyTimeoutSeconds":900,"allowedModels":["gemini-4-neon-low","gemini-4-neon-medium","gemini-4-neon-high","gemini-4-neon-xhigh","claude-sonnet-5-5-low","claude-sonnet-5-5-medium","claude-sonnet-5-5-high","claude-opus-5-5-low","claude-opus-5-5-medium","claude-opus-5-5-high"],"listen":"127.0.0.1","port":4891,"projects":[{"defaultBranch":"feat/minha-branch","id":"meu-projeto","path":"C:\\Users\\<WINDOWS_USER>\\Documents\\GitHub\\meu-projeto"}]}
+{
+  "_notes": [
+    "Copie este arquivo para allowed-projects.json e ajuste os caminhos locais.",
+    "listen deve permanecer sempre 127.0.0.1 por seguranca.",
+    "Nunca colocar main, master ou HEAD como defaultBranch.",
+    "allowedModels: os IDs exatos da lista de modelos do agy no PC.",
+    "Se model vier vazio no despacho, o agy usa o modelo padrao dele."
+  ],
+  "agyMode": "accept-edits",
+  "agyPath": "C:\\Users\\<WINDOWS_USER>\\AppData\\Local\\agy\\bin\\agy.exe",
+  "agyPromptFlag": "--print",
+  "agyTimeoutSeconds": 900,
+  "allowedModels": [
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "claude-sonnet-5-5-low",
+    "claude-sonnet-5-5-medium",
+    "claude-sonnet-5-5-high",
+    "claude-opus-5-5-low",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-high"
+  ],
+  "listen": "127.0.0.1",
+  "port": 4891,
+  "projects": [
+    {
+      "defaultBranch": "feat/minha-branch",
+      "id": "meu-projeto",
+      "path": "C:\\Users\\<WINDOWS_USER>\\Documents\\GitHub\\meu-projeto"
+    }
+  ]
+}

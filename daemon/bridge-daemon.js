@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 /**
  * bridge-daemon.js - Micro-daemon local: Muse (VM Linux via SSH/Tailscale) -> Antigravity (agy) no PC Windows.
@@ -7,112 +7,35 @@
  * Por nascer na sessao do desktop, qualquer processo filho (`agy`) herda automaticamente
  * o login do Google do desktop.
  *
- * Escuta EXCLUSIVAMENTE em 127.0.0.1:4891. Zero dependencias externas (Node.js 22+/24+).
- * 100% compativel com o contrato HTTP de muse-dispatch.sh.
+ * Escuta EXCLUSIVAMENTE em 127.0.0.1. Zero dependencias externas (Node.js 22+).
+ * Compativel com o contrato HTTP de muse-dispatch.sh.
  */
 
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
-const VERSION = '0.2.2-node';
-const LOCAL_APP_DATA = process.env.LOCALAPPDATA || process.cwd();
-const BASE_DIR = path.join(LOCAL_APP_DATA, 'antigravity-bridge');
-const CONFIG_FILE = path.join(__dirname, 'allowed-projects.json');
-const MONITOR_FILE = path.join(__dirname, 'monitor.html');
-const TOKEN_FILE = path.join(BASE_DIR, 'token.txt');
-const PID_FILE = path.join(BASE_DIR, 'daemon.pid');
-const ACTIVITY_FILE = path.join(BASE_DIR, 'activity.jsonl');
-
-const BLOCKED_BRANCHES = new Set(['main', 'master']);
+const VERSION = '0.2.3-node';
+const BLOCKED_BRANCHES = new Set(['main', 'master', 'head']);
 const SAFE_BRANCH = /^[A-Za-z0-9._/-]+$/;
 const SAFE_MODEL = /^[A-Za-z0-9._:/-]+$/;
+const SAFE_CLI_ARG = /^[A-Za-z0-9._-]+$/;
 const MAX_PROMPT_CHARS = 20000;
 const MAX_BODY_BYTES = 1_000_000;
 const MAX_OUTPUT_CHARS = 8000;
-
-const busyProjects = new Set();
-const activityEvents = [];
+const MAX_LOG_BYTES = 2_000_000;
 
 function scrubText(text, maxLen = 600) {
   return String(text || '')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
     .replace(/ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+/gi, 'ssh-key [REDACTED]')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[PRIVATE KEY REDACTED]')
+    .replace(/\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,})\b/g, '[TOKEN REDACTED]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
     .replace(/(?:token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, '[REDACTED]')
     .slice(0, maxLen);
-}
-
-function recordActivity(entry) {
-  const clean = {
-    id: entry.id || crypto.randomBytes(6).toString('hex'),
-    ts: entry.ts || new Date().toISOString(),
-    source: entry.source || 'daemon',
-    project: String(entry.project || 'local').slice(0, 80),
-    branch: String(entry.branch || '').slice(0, 80),
-    model: entry.model ? String(entry.model).slice(0, 60) : '',
-    status: entry.status || 'done',
-    promptPreview: scrubText(entry.promptPreview || '', 260),
-    changedFiles: Array.isArray(entry.changedFiles) ? entry.changedFiles.slice(0, 20) : [],
-    diffStat: scrubText(entry.diffStat || '', 800),
-    summary: scrubText(entry.summary || '', 800),
-    error: scrubText(entry.error || '', 400),
-    exitCode: entry.exitCode !== undefined ? entry.exitCode : null,
-    durationMs: entry.durationMs || null
-  };
-  const idx = activityEvents.findIndex((x) => x.id === clean.id);
-  if (idx >= 0) {
-    activityEvents[idx] = clean;
-  } else {
-    activityEvents.push(clean);
-    if (activityEvents.length > 40) activityEvents.shift();
-  }
-  try {
-    fs.appendFileSync(ACTIVITY_FILE, `${JSON.stringify(clean)}\n`, 'utf8');
-  } catch {
-    // ignore log append failure
-  }
-  return clean;
-}
-
-function log(msg) {
-  console.log(`[bridge-daemon] ${new Date().toISOString()} ${msg}`);
-}
-
-function loadConfig() {
-  const raw = fs.readFileSync(CONFIG_FILE, 'utf8');
-  const cfg = JSON.parse(raw);
-  const projects = new Map();
-  for (const p of cfg.projects || []) {
-    if (p && p.id && p.path) {
-      projects.set(p.id, p);
-    }
-  }
-  return { cfg, projects };
-}
-
-function loadOrCreateToken() {
-  fs.mkdirSync(BASE_DIR, { recursive: true });
-  if (fs.existsSync(TOKEN_FILE)) {
-    return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
-  }
-  const token = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(TOKEN_FILE, `${token}\n`, 'utf8');
-  // Best-effort: restringir ACL do arquivo de token apenas ao usuario atual
-  try {
-    const user = process.env.USERNAME;
-    if (user) {
-      const child = spawn('icacls', [TOKEN_FILE, '/inheritance:r', '/grant:r', `${user}:F`], {
-        windowsHide: true,
-        stdio: 'ignore'
-      });
-      child.on('error', () => {});
-    }
-  } catch (err) {
-    log(`aviso: nao foi possivel restringir ACL do token (${err.message})`);
-  }
-  return token;
 }
 
 function timingSafeEqualStr(a, b) {
@@ -128,31 +51,85 @@ function trunc(text, limit = MAX_OUTPUT_CHARS) {
   return `${s.slice(0, limit)}\n... [cortado, total ${s.length} caracteres]`;
 }
 
-function resolveAgyBinary(cfg) {
+function canonicalRepoPath(repoPath) {
+  let resolved = path.resolve(repoPath);
+  try {
+    resolved = fs.realpathSync.native(resolved);
+  } catch {
+    // Mantem path.resolve se o caminho ainda nao existir
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function resolveAgyBinary(cfg, localAppData = process.env.LOCALAPPDATA || process.cwd()) {
   const configured = String(cfg.agyPath || 'agy').trim();
   if (configured !== 'agy' && fs.existsSync(configured)) {
     return configured;
   }
-  const defaultExe = path.join(LOCAL_APP_DATA, 'agy', 'bin', 'agy.exe');
+  const defaultExe = path.join(localAppData, 'agy', 'bin', 'agy.exe');
   if (fs.existsSync(defaultExe)) {
     return defaultExe;
-  }
-  const defaultCmd = path.join(LOCAL_APP_DATA, 'agy', 'bin', 'agy.cmd');
-  if (fs.existsSync(defaultCmd)) {
-    return defaultCmd;
   }
   return configured;
 }
 
-// Mata o processo e toda a arvore de filhos no Windows.
-// child.kill() so mata o filho direto; sem isso, um descendente
-// (ex.: um build disparado pelo agy) continuaria rodando depois
-// que o daemon liberasse o lock. O callback roda quando a arvore
-// morre ou apos o teto de 3s, para nao travar o daemon.
+function isValidBranchName(branch) {
+  if (!branch) return false;
+  const lower = branch.toLowerCase();
+  if (BLOCKED_BRANCHES.has(lower)) return false;
+  if (
+    branch.includes('..') ||
+    branch.includes('//') ||
+    !SAFE_BRANCH.test(branch) ||
+    branch.startsWith('-') ||
+    branch.startsWith('/') ||
+    branch.endsWith('/') ||
+    branch.endsWith('.') ||
+    lower.endsWith('.lock')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isAllowedHost(req, boundPort) {
+  const hostHeader = String(req.headers.host || '').toLowerCase();
+  return (
+    hostHeader === `127.0.0.1:${boundPort}` ||
+    hostHeader === `localhost:${boundPort}` ||
+    hostHeader === '127.0.0.1' ||
+    hostHeader === 'localhost'
+  );
+}
+
+function isAuthorized(req, expectedToken) {
+  if (!expectedToken || expectedToken.length < 32) return false;
+  const auth = String(req.headers.authorization || '');
+  if (!auth.startsWith('Bearer ')) return false;
+  return timingSafeEqualStr(auth.slice(7).trim(), expectedToken);
+}
+
 function killProcessTree(child, done) {
   let called = false;
-  const once = () => { if (!called) { called = true; done(); } };
-  if (!child || child.pid === undefined) { once(); return; }
+  const once = () => {
+    if (!called) {
+      called = true;
+      done();
+    }
+  };
+  if (!child || child.pid === undefined) {
+    once();
+    return;
+  }
+  if (process.platform !== 'win32') {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+    once();
+    return;
+  }
   try {
     const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
       windowsHide: true,
@@ -166,7 +143,7 @@ function killProcessTree(child, done) {
       try { child.kill('SIGKILL'); } catch {}
       once();
     });
-    setTimeout(once, 3000);
+    setTimeout(once, 3000).unref();
   } catch {
     try { child.kill('SIGKILL'); } catch {}
     once();
@@ -240,7 +217,7 @@ function runCommand(cmd, args, { cwd, timeoutMs = 60000 } = {}) {
 }
 
 async function gitStatus(projectPath) {
-  const res = await runCommand('git', ['status', '--porcelain'], { cwd: projectPath });
+  const res = await runCommand('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], { cwd: projectPath });
   if (res.code !== 0) return null;
   return res.stdout
     .split(/\r?\n/)
@@ -258,7 +235,8 @@ function sendJson(res, status, payload) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(body.length),
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff'
   });
   res.end(body);
 }
@@ -293,35 +271,155 @@ function readJsonBody(req) {
   });
 }
 
-function isAuthorized(req, expectedToken) {
-  const auth = String(req.headers.authorization || '');
-  if (!auth.startsWith('Bearer ')) return false;
-  return timingSafeEqualStr(auth.slice(7).trim(), expectedToken);
-}
+function createDaemonServer(options = {}) {
+  const localAppData = options.localAppData || process.env.LOCALAPPDATA || process.cwd();
+  const baseDir = options.baseDir || process.env.ARPEJO_BASE_DIR || path.join(localAppData, 'antigravity-bridge');
+  const configFile = options.configFile || process.env.ARPEJO_CONFIG_FILE || path.join(__dirname, 'allowed-projects.json');
+  const monitorFile = options.monitorFile || process.env.ARPEJO_MONITOR_FILE || path.join(__dirname, 'monitor.html');
+  const tokenFile = path.join(baseDir, 'token.txt');
+  const pidFile = path.join(baseDir, 'daemon.pid');
+  const activityFile = path.join(baseDir, 'activity.jsonl');
+  const logFile = path.join(baseDir, 'daemon.log');
+  const exitOnShutdown = options.exitOnShutdown !== undefined ? options.exitOnShutdown : true;
+  const runAgy = options.runAgy || runCommand;
+  const silentLogs = Boolean(options.silentLogs);
 
-function startServer() {
-  fs.mkdirSync(BASE_DIR, { recursive: true });
+  const busyPaths = new Map();
+  const activityEvents = [];
+
+  function getBusyProjects() {
+    return [...new Set(busyPaths.values())].sort();
+  }
+
+  function log(msg) {
+    const line = `[bridge-daemon] ${new Date().toISOString()} ${msg}`;
+    if (!silentLogs) {
+      console.log(line);
+    }
+    try {
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size > MAX_LOG_BYTES) {
+        fs.writeFileSync(logFile, `${line}\n`, 'utf8');
+      } else {
+        fs.appendFileSync(logFile, `${line}\n`, 'utf8');
+      }
+    } catch {
+      // ignore log file write failure
+    }
+  }
+
+  function recordActivity(entry) {
+    const clean = {
+      id: entry.id || crypto.randomBytes(6).toString('hex'),
+      ts: entry.ts || new Date().toISOString(),
+      source: entry.source || 'daemon',
+      project: String(entry.project || 'local').slice(0, 80),
+      branch: String(entry.branch || '').slice(0, 80),
+      model: entry.model ? String(entry.model).slice(0, 60) : '',
+      status: entry.status || 'done',
+      promptPreview: scrubText(entry.promptPreview || '', 260),
+      changedFiles: Array.isArray(entry.changedFiles) ? entry.changedFiles.slice(0, 20) : [],
+      diffStat: scrubText(entry.diffStat || '', 800),
+      summary: scrubText(entry.summary || '', 800),
+      error: scrubText(entry.error || '', 400),
+      exitCode: Number.isInteger(entry.exitCode) ? entry.exitCode : null,
+      durationMs: Number.isFinite(entry.durationMs) ? Math.max(0, Math.round(entry.durationMs)) : null
+    };
+    const idx = activityEvents.findIndex((x) => x.id === clean.id);
+    if (idx >= 0) {
+      activityEvents[idx] = clean;
+    } else {
+      activityEvents.push(clean);
+      if (activityEvents.length > 40) activityEvents.shift();
+    }
+    try {
+      fs.appendFileSync(activityFile, `${JSON.stringify(clean)}\n`, 'utf8');
+    } catch {
+      // ignore log append failure
+    }
+    return clean;
+  }
+
+  function loadConfig() {
+    const raw = fs.readFileSync(configFile, 'utf8').replace(/^\uFEFF/, '');
+    const cfg = JSON.parse(raw);
+    const projects = new Map();
+    for (const p of cfg.projects || []) {
+      if (p && p.id && p.path) {
+        projects.set(p.id, p);
+      }
+    }
+    return { cfg, projects };
+  }
+
+  function restrictTokenAcl() {
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(tokenFile, 0o600);
+      } catch (err) {
+        log(`aviso: nao foi possivel aplicar chmod 600 no token (${err.message})`);
+      }
+      return;
+    }
+    try {
+      const user = process.env.USERNAME;
+      const domain = process.env.USERDOMAIN;
+      const principal = domain && user ? `${domain}\\${user}` : user;
+      if (!principal) return;
+      const res = spawnSync('icacls', [tokenFile, '/inheritance:r', '/grant:r', `${principal}:F`], {
+        windowsHide: true,
+        stdio: 'pipe'
+      });
+      if (res.error || res.status !== 0) {
+        log(`aviso: icacls retornou status=${res.status} ao restringir ACL do token`);
+      }
+    } catch (err) {
+      log(`aviso: nao foi possivel restringir ACL do token (${err.message})`);
+    }
+  }
+
+  function loadOrCreateToken() {
+    fs.mkdirSync(baseDir, { recursive: true });
+    if (fs.existsSync(tokenFile)) {
+      const existing = fs.readFileSync(tokenFile, 'utf8').replace(/^\uFEFF/, '').trim();
+      if (/^[a-f0-9]{64}$/i.test(existing)) {
+        return existing;
+      }
+      log('aviso: token.txt vazio ou corrompido; gerando novo token de 256 bits');
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(tokenFile, `${token}\n`, 'utf8');
+    restrictTokenAcl();
+    return token;
+  }
+
+  fs.mkdirSync(baseDir, { recursive: true });
   const { cfg } = loadConfig();
   const host = String(cfg.listen || '127.0.0.1').trim();
-  const port = Number(cfg.port || 4891);
+  const configuredPort = cfg.port !== undefined && cfg.port !== null ? Number(cfg.port) : 4891;
   if (host !== '127.0.0.1') {
-    console.error('ERRO: o daemon so escuta em 127.0.0.1 por seguranca.');
-    process.exit(2);
+    throw new Error('ERRO: o daemon so escuta em 127.0.0.1 por seguranca.');
   }
 
   const token = loadOrCreateToken();
+  let boundPort = configuredPort;
 
   const server = http.createServer(async (req, res) => {
     const method = req.method || 'GET';
     const urlPath = (req.url || '/').split('?')[0];
 
-    // Painel visual local (somente loopback 127.0.0.1, sem segredos)
+    if (!isAllowedHost(req, boundPort)) {
+      sendJson(res, 403, { ok: false, error: 'host nao permitido' });
+      return;
+    }
+
     if (method === 'GET' && (urlPath === '/' || urlPath === '/ui')) {
       try {
-        const html = fs.readFileSync(MONITOR_FILE, 'utf8');
+        const html = fs.readFileSync(monitorFile, 'utf8');
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store'
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
         });
         res.end(html);
       } catch {
@@ -335,12 +433,11 @@ function startServer() {
       return;
     }
 
-    // /events exige token: devolve previa de prompt e historico de atividade
     if (method === 'GET' && urlPath === '/events') {
       sendJson(res, 200, {
         ok: true,
         version: VERSION,
-        busyProjects: [...busyProjects],
+        busyProjects: getBusyProjects(),
         events: activityEvents
       });
       return;
@@ -358,13 +455,20 @@ function startServer() {
     }
 
     if (method === 'GET' && urlPath === '/health') {
-      const { cfg: freshCfg, projects } = loadConfig();
-      const agyBin = resolveAgyBinary(freshCfg);
+      let loaded;
+      try {
+        loaded = loadConfig();
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: `erro ao ler allowed-projects.json: ${err.message}` });
+        return;
+      }
+      const { cfg: freshCfg, projects } = loaded;
+      const agyBin = resolveAgyBinary(freshCfg, localAppData);
       sendJson(res, 200, {
         ok: true,
         version: VERSION,
         projects: [...projects.keys()].sort(),
-        busyProjects: [...busyProjects],
+        busyProjects: getBusyProjects(),
         agyBinary: agyBin
       });
       return;
@@ -374,8 +478,15 @@ function startServer() {
       sendJson(res, 200, { ok: true, summary: 'encerrando' });
       log('shutdown solicitado; encerrando');
       setTimeout(() => {
-        server.close(() => process.exit(0));
-      }, 150);
+        try { fs.unlinkSync(pidFile); } catch {}
+        if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+        server.close(() => {
+          if (exitOnShutdown) process.exit(0);
+        });
+        if (exitOnShutdown) {
+          setTimeout(() => process.exit(0), 1500).unref();
+        }
+      }, 80);
       return;
     }
 
@@ -390,7 +501,14 @@ function startServer() {
       return;
     }
 
-    const { cfg: freshCfg, projects } = loadConfig();
+    let loaded;
+    try {
+      loaded = loadConfig();
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: `erro ao ler allowed-projects.json: ${err.message}` });
+      return;
+    }
+    const { cfg: freshCfg, projects } = loaded;
     const projectId = String(data.project || '').trim();
     const branch = String(data.branch || '').trim();
     const model = data.model ? String(data.model).trim() : null;
@@ -401,14 +519,7 @@ function startServer() {
       sendJson(res, 404, { ok: false, error: `projeto fora da allowlist: ${projectId}` });
       return;
     }
-    if (
-      !branch ||
-      BLOCKED_BRANCHES.has(branch) ||
-      branch.includes('..') ||
-      !SAFE_BRANCH.test(branch) ||
-      branch.startsWith('-') ||
-      branch.startsWith('/')
-    ) {
+    if (!isValidBranchName(branch)) {
       sendJson(res, 400, { ok: false, error: `branch bloqueada ou invalida: ${branch}` });
       return;
     }
@@ -422,12 +533,13 @@ function startServer() {
       return;
     }
 
-    if (busyProjects.has(projectId)) {
+    const lockKey = canonicalRepoPath(project.path);
+    if (busyPaths.has(lockKey)) {
       sendJson(res, 409, { ok: false, error: `projeto ocupado com outro despacho em andamento: ${projectId}` });
       return;
     }
 
-    busyProjects.add(projectId);
+    busyPaths.set(lockKey, projectId);
     const evtId = crypto.randomBytes(6).toString('hex');
     const startedAt = Date.now();
     recordActivity({
@@ -442,14 +554,14 @@ function startServer() {
     try {
       const repoPath = project.path;
       if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
-        recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: `diretorio nao encontrado`, durationMs: Date.now() - startedAt });
+        recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: 'diretorio nao encontrado', durationMs: Date.now() - startedAt });
         sendJson(res, 500, { ok: false, error: `diretorio nao encontrado: ${repoPath}` });
         return;
       }
 
       const gitCheck = await runCommand('git', ['rev-parse', '--git-dir'], { cwd: repoPath });
       if (gitCheck.code !== 0) {
-        recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: `diretorio nao e um repo git`, durationMs: Date.now() - startedAt });
+        recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: 'diretorio nao e um repo git', durationMs: Date.now() - startedAt });
         sendJson(res, 500, { ok: false, error: `diretorio nao e um repo git: ${repoPath}` });
         return;
       }
@@ -487,10 +599,21 @@ function startServer() {
         }
       }
 
-      const agyBin = resolveAgyBinary(freshCfg);
+      const agyBin = resolveAgyBinary(freshCfg, localAppData);
+      if (/\.(cmd|bat)$/i.test(agyBin)) {
+        recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: 'agyPath aponta para .cmd/.bat', durationMs: Date.now() - startedAt });
+        sendJson(res, 500, { ok: false, error: 'agyPath deve apontar para o executavel agy.exe (Node 22+ bloqueia .cmd/.bat sem shell)' });
+        return;
+      }
+
       const agyArgs = [];
       const agyMode = String(freshCfg.agyMode || 'accept-edits').trim();
       if (agyMode) {
+        if (!SAFE_CLI_ARG.test(agyMode) || /dangerously/i.test(agyMode)) {
+          recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: `agyMode invalido na configuracao: ${agyMode}`, durationMs: Date.now() - startedAt });
+          sendJson(res, 400, { ok: false, error: `agyMode invalido na configuracao: ${agyMode}` });
+          return;
+        }
         agyArgs.push('--mode', agyMode);
       }
       if (model) {
@@ -501,11 +624,17 @@ function startServer() {
         agyArgs.push('--settings', agySettings);
       }
       const promptFlag = String(freshCfg.agyPromptFlag || '--print').trim();
-      agyArgs.push(promptFlag, prompt);
+      if (!/^--?[A-Za-z0-9-]+$/.test(promptFlag) || /dangerously/i.test(promptFlag)) {
+        recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: `agyPromptFlag invalido na configuracao: ${promptFlag}`, durationMs: Date.now() - startedAt });
+        sendJson(res, 400, { ok: false, error: `agyPromptFlag invalido na configuracao: ${promptFlag}` });
+        return;
+      }
+      const safePrompt = prompt.startsWith('-') ? `\n${prompt}` : prompt;
+      agyArgs.push(promptFlag, safePrompt);
 
       const timeoutSec = Math.max(30, Number(freshCfg.agyTimeoutSeconds) || 900);
       log(`dispatch ${projectId}@${branch} model=${model || 'padrao'} bin=${agyBin}`);
-      const agyRes = await runCommand(agyBin, agyArgs, { cwd: repoPath, timeoutMs: timeoutSec * 1000 });
+      const agyRes = await runAgy(agyBin, agyArgs, { cwd: repoPath, timeoutMs: timeoutSec * 1000 });
 
       if (agyRes.code === 127) {
         recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, exitCode: 127, error: 'agy nao encontrado', durationMs: Date.now() - startedAt });
@@ -541,19 +670,57 @@ function startServer() {
         stderr: trunc(agyRes.stderr)
       });
     } finally {
-      busyProjects.delete(projectId);
+      busyPaths.delete(lockKey);
     }
   });
 
-  server.listen(port, host, () => {
-    fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
-    const { projects } = loadConfig();
-    log(`bridge-daemon ${VERSION} ativo em http://${host}:${port} (somente loopback)`);
-    log(`token em ${TOKEN_FILE} (nao compartilhe o conteudo)`);
-    log(`projetos autorizados: ${[...projects.keys()].sort().join(', ')}`);
-  });
+  function listen() {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(configuredPort, host, () => {
+        server.removeListener('error', reject);
+        const addr = server.address();
+        if (addr && typeof addr === 'object') {
+          boundPort = addr.port;
+        }
+        fs.writeFileSync(pidFile, String(process.pid), 'utf8');
+        const { projects } = loadConfig();
+        log(`bridge-daemon ${VERSION} ativo em http://${host}:${boundPort} (somente loopback)`);
+        log(`token em ${tokenFile} (nao compartilhe o conteudo)`);
+        log(`projetos autorizados: ${[...projects.keys()].sort().join(', ')}`);
+        resolve({ server, host, port: boundPort, token, baseDir, pidFile, tokenFile });
+      });
+    });
+  }
+
+  return { server, listen, token, baseDir, pidFile, tokenFile };
+}
+
+function startServer() {
+  try {
+    const daemon = createDaemonServer({ exitOnShutdown: true });
+    daemon.listen().catch((err) => {
+      console.error(`ERRO ao iniciar bridge-daemon: ${err.message}`);
+      process.exit(1);
+    });
+  } catch (err) {
+    console.error(err.message);
+    process.exit(2);
+  }
 }
 
 if (require.main === module) {
   startServer();
 }
+
+module.exports = {
+  VERSION,
+  createDaemonServer,
+  scrubText,
+  isValidBranchName,
+  isAllowedHost,
+  isAuthorized,
+  canonicalRepoPath,
+  resolveAgyBinary,
+  runCommand
+};
