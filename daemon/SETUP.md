@@ -1,5 +1,7 @@
 # Ativação: micro-daemon local + SSH/Tailscale
 
+> **Importante:** o modo principal (Muse executando diretamente no Windows via SSH/Tailscale) não depende do Antigravity nem do daemon Node. O daemon e a CLI `agy` são necessários apenas para o despacho opcional de tarefas ao Antigravity. Para uma configuração guiada, consulte `scripts/SETUP-WIZARD.md`; para preparar a chave no lado Linux, use `scripts/prepare-muse-vm.sh`.
+
 Arquitetura aprovada por André e pelo Muse em 2026-12-06. A ponte já está instalada e funcionando no PC do André (daemon Node v0.2.2 em 127.0.0.1:4891, Testes 1 e 2 feitos em 2026-12-06). Este documento é o guia de instalação do zero. O daemon em uso é o Node (`bridge-daemon.js`); a implementação experimental em Python (`bridge-daemon.py`) mora na mesma pasta e usa o mesmo contrato HTTP e a mesma configuração, mas ainda sem lock por projeto e sem suporte a `agyMode`, `agyPromptFlag` e `agySettings`.
 
 ## Arquivos
@@ -11,7 +13,7 @@ Arquitetura aprovada por André e pelo Muse em 2026-12-06. A ponte já está ins
 | `allowed-projects.example.json` | PC Windows, junto do daemon | Exemplo de configuração: copiar para `allowed-projects.json` e preencher |
 | `monitor.html` | PC Windows, junto do daemon | Monitor de atividade do daemon Node |
 | `start-daemon.bat` / `start-daemon.vbs` | PC Windows | Inicia o daemon Node sem janela de console |
-| `install-startup.bat` | PC Windows | Instala o daemon Node para iniciar ao logar |
+| `install-startup.bat` / `install-startup.ps1` | PC Windows | Cria um único atalho do daemon Node na pasta Startup |
 | `start-daemon-python.bat` / `install-startup-python.bat` | PC Windows | Launcher da implementação Python |
 | `muse-dispatch.sh` | VM do Muse (Linux) | Envia uma tarefa ao daemon por SSH |
 
@@ -25,12 +27,14 @@ Arquitetura aprovada por André e pelo Muse em 2026-12-06. A ponte já está ins
 ## Passo 2 - No PC: Node.js e os arquivos do daemon
 
 1. Confira o Node.js: `node --version` (precisa de 22+). Se não tiver, instalar pelo nodejs.org (LTS).
-2. Copiar esta pasta `daemon/` para um lugar fixo, por exemplo `%USERPROFILE%\antigravity-bridge\`.
+2. Para manter o mesmo caminho do wizard, copiar esta pasta `daemon/` para `%LOCALAPPDATA%\Arpejo\daemon\` (normalmente `C:\Users\<usuario>\AppData\Local\Arpejo\daemon`).
 3. Copiar `allowed-projects.example.json` para `allowed-projects.json` e editar:
    - `path`: o caminho REAL do repositório no PC (o valor atual é um placeholder).
    - `allowedModels`: completar com os IDs exatos da lista de modelos do `agy` no PC (o exemplo já traz os 10 modelos liberados).
    - Nunca mudar `listen` para outro endereço além de `127.0.0.1` e nunca colocar `main` ou `master` nos projetos.
 4. Implementação experimental em Python: precisa de Python 3.10+. O daemon é `bridge-daemon.py`, o launcher é `start-daemon-python.bat` e a configuração é a mesma `allowed-projects.json`. Sem lock por projeto e sem suporte a `agyMode`, `agyPromptFlag` e `agySettings`; o Node é a implementação oficial.
+
+> O daemon e a configuração ficam em `%LOCALAPPDATA%\Arpejo\daemon`. O token e os logs ficam em `%LOCALAPPDATA%\antigravity-bridge`; são dados de execução, não uma segunda instalação. O wizard usa esses mesmos caminhos por padrão.
 
 ## Passo 3 - No PC: primeira execução e teste local
 
@@ -41,7 +45,7 @@ Arquitetura aprovada por André e pelo Muse em 2026-12-06. A ponte já está ins
    - Health: `Invoke-RestMethod http://127.0.0.1:4891/health -Headers @{ Authorization = "Bearer $t" }`
    - Se responder `ok: true`, o daemon está no ar.
    - O monitor do daemon Node abre em `http://127.0.0.1:4891/` (a página `monitor.html`).
-4. Instalar para iniciar ao logar: rodar `install-startup.bat` (sem admin). Para a versão Python, `install-startup-python.bat`. Depois, para iniciar agora sem reiniciar, rodar `start-daemon.bat` (ou `start-daemon-python.bat`).
+4. Instalar para iniciar ao logar: rodar `install-startup.bat` (sem admin). Ele cria o atalho único `ArpejoBridgeDaemon.lnk` (compatível com caminhos Unicode) e remove as entradas `.bat` legadas do instalador anterior. Para a versão Python, `install-startup-python.bat`. Depois, para iniciar agora sem reiniciar, rodar `start-daemon.bat` (ou `start-daemon-python.bat`).
 
 ## Passo 4 - Rede: Tailscale + SSH (transporte)
 
@@ -76,5 +80,5 @@ Esperado: `ok: true`, `changedFiles: ["PROBE.md"]`, `diffStat` com 1 arquivo. O 
 ## Desligar
 
 - Parar o daemon: `POST /shutdown` com o token, ou `taskkill` no PID de `%LOCALAPPDATA%\antigravity-bridge\daemon.pid`.
-- Desinstalar o início automático: apagar `MuseBridgeDaemon.bat` (Node) ou `antigravity-bridge-python.bat` (Python) da pasta Startup (`shell:startup`).
+- Desinstalar o início automático: apagar `ArpejoBridgeDaemon.lnk` (Node) ou `antigravity-bridge-python.bat` (Python) da pasta Startup (`shell:startup`).
 - Revogar o acesso SSH: remover a chave pública do Muse do PC.
