@@ -153,6 +153,39 @@ function Test-BranchName([string]$Branch) {
   return ($Branch -match '^[A-Za-z0-9._/-]+$')
 }
 
+$skipDirNames = @('node_modules', '.git', '.vs', 'packages', 'Library', 'AppData', '.cache', '.npm', '.nuget', 'venv', '.venv', '__pycache__', 'bin', 'obj', '.idea', '.vscode', '.gradle', 'target', 'dist', 'build', '.next', '.turbo', '.svn', '.hg')
+
+function Find-GitReposIn {
+  param([string]$Path, [int]$Depth)
+  $found = @()
+  if ($Depth -le 0) { return $found }
+  if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $found }
+  try { $dirs = Get-ChildItem -LiteralPath $Path -Directory -Force -ErrorAction Stop }
+  catch { return $found }
+  foreach ($d in $dirs) {
+    if ($skipDirNames -contains $d.Name) { continue }
+    if ($d.Name.StartsWith('.')) { continue }
+    if (Test-Path -LiteralPath (Join-Path $d.FullName '.git') -PathType Container) {
+      $found += $d.FullName
+      continue
+    }
+    $found += Find-GitReposIn -Path $d.FullName -Depth ($Depth - 1)
+  }
+  return $found
+}
+
+function Find-GitRepos {
+  $roots = @()
+  if ($env:USERPROFILE) { $roots += $env:USERPROFILE }
+  if ($env:OneDrive) { $roots += $env:OneDrive }
+  if ($env:OneDriveCommercial) { $roots += $env:OneDriveCommercial }
+  $found = @()
+  foreach ($root in $roots) {
+    $found += Find-GitReposIn -Path $root -Depth 3
+  }
+  return ($found | Sort-Object -Unique)
+}
+
 function Write-JsonNoBom([string]$Path, [object]$Value) {
   $json = $Value | ConvertTo-Json -Depth 15
   [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, ([System.Text.UTF8Encoding]::new($false)))
@@ -275,20 +308,37 @@ if (-not $agyOk) {
 }
 
 Write-Section '2/7 — escolhendo o projeto'
-$projectId = ''
-while ($projectId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') {
-  $projectId = (Read-Host 'ID curto do projeto (2-40 caracteres, letras/numeros/_/-)').Trim()
-  if ($projectId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') {
-    Write-Host 'ID invalido. Exemplo: meu-projeto' -ForegroundColor Yellow
+Write-Host 'Procurando repositorios Git neste PC...'
+$discovered = Find-GitRepos
+$repoPath = ''
+if ($discovered.Count -gt 0) {
+  Write-Host ''
+  Write-Host 'Repositorios encontrados:'
+  for ($i = 0; $i -lt $discovered.Count; $i++) {
+    Write-Host ("  [{0}] {1}" -f ($i + 1), $discovered[$i])
+  }
+  Write-Host '  [0] Digitar outro caminho'
+  Write-Host ''
+  while ($true) {
+    $choice = (Read-Host 'Escolha um numero').Trim()
+    if ($choice -eq '0') { break }
+    $n = 0
+    if ([int]::TryParse($choice, [ref]$n) -and $n -ge 1 -and $n -le $discovered.Count) {
+      $repoPath = $discovered[$n - 1]
+      break
+    }
+    Write-Host 'Numero invalido.' -ForegroundColor Yellow
   }
 }
+if ([string]::IsNullOrWhiteSpace($repoPath)) {
+  $repoPath = (Read-Host 'Caminho local do repositorio Git no Windows').Trim().Trim('"')
+}
 
-$repoPath = ''
 $repoRoot = $null
 while (-not $repoRoot) {
-  $repoPath = (Read-Host 'Caminho local do repositorio Git no Windows').Trim().Trim('"')
   if (-not (Test-Path -LiteralPath $repoPath -PathType Container)) {
     Write-Host 'Diretorio nao encontrado.' -ForegroundColor Yellow
+    $repoPath = (Read-Host 'Caminho local do repositorio Git no Windows').Trim().Trim('"')
     continue
   }
   if (-not $gitPath) {
@@ -303,10 +353,25 @@ while (-not $repoRoot) {
     else { $repoRoot = (Resolve-Path -LiteralPath $repoRoot).Path }
   }
   catch { $repoRoot = $null }
-  if (-not $repoRoot) { Write-Host 'Esse diretorio nao parece ser um repositorio Git valido.' -ForegroundColor Yellow }
+  if (-not $repoRoot) {
+    Write-Host 'Esse diretorio nao parece ser um repositorio Git valido.' -ForegroundColor Yellow
+    $repoPath = (Read-Host 'Caminho local do repositorio Git no Windows').Trim().Trim('"')
+  }
 }
 $repoPath = (Resolve-Path -LiteralPath $repoPath).Path
 Write-Status 'Repositorio' 'OK' "Diretorio selecionado: $repoPath | raiz Git: $repoRoot"
+
+$defaultId = (Split-Path -Leaf $repoPath) -replace '[^A-Za-z0-9_-]', '-'
+$defaultId = $defaultId.Trim('-')
+if ($defaultId.Length -gt 40) { $defaultId = $defaultId.Substring(0, 40).Trim('-') }
+if ($defaultId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') { $defaultId = '' }
+$projectId = ''
+while ($projectId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') {
+  $projectId = (Read-Default 'ID curto do projeto (2-40 caracteres, letras/numeros/_/-)' $defaultId).Trim()
+  if ($projectId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$') {
+    Write-Host 'ID invalido. Exemplo: meu-projeto' -ForegroundColor Yellow
+  }
+}
 
 $branch = ''
 while (-not (Test-BranchName $branch)) {
