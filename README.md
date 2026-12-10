@@ -26,9 +26,9 @@ Opção escolhida: micro daemon local na sessão do desktop + SSH/Tailscale.
 - O Muse conecta por SSH com chave e chama o daemon com JSON `{ project, branch, model, prompt }`.
 - O daemon valida: projeto na allowlist explícita, branch nunca `main` ou `master` (trava na entrada do despacho), modelo na lista permitida. Executa no diretório autorizado e devolve JSON `{ ok, exitCode, branch, changedFiles, diffStat, summary, stderr }`.
 
-Daemon em uso: `daemon/bridge-daemon.js` (Node.js, v0.2.2-node), o que roda no PC. `daemon/bridge-daemon.py` (Python, v0.1.0) é a implementação experimental do Muse: sem lock por projeto e sem suporte a `agyMode`, `agyPromptFlag` e `agySettings`, até alcançar paridade com o Node. Os dois moram na mesma pasta `daemon/`, com um só arquivo de configuração.
+Daemon oficial: `daemon/bridge-daemon.js` (Node.js, v0.2.3-node), sem dependências externas.
 
-Versões em uso: daemon v0.2.2-node, `agy` 1.5.25 autenticada com o login Google do desktop. Projeto autorizado: meu-projeto. Modelos liberados: gemini-4-neon (low, medium, high, xhigh), claude-sonnet-5-5 (low, medium, high), claude-opus-5-5 (low, medium, high).
+Versão de referência testada: daemon v0.2.3-node e `agy` 1.5.25 autenticada com login Google na sessão do desktop. Os modelos autorizados ficam configurados em `allowed-projects.json`.
 
 ## Pré-requisitos
 
@@ -45,7 +45,7 @@ Versões em uso: daemon v0.2.2-node, `agy` 1.5.25 autenticada com o login Google
 2. **Antigravity CLI (`agy`) instalada e autenticada** na sessão interativa do desktop.
 3. IDs de modelos e comandos necessários configurados na allow-list do `agy`.
 
-O Muse pode trabalhar diretamente via SSH sem instalar Antigravity ou iniciar o daemon. O Antigravity é uma rota adicional, não um requisito do modo principal. A implementação alternativa em Python (`bridge-daemon.py`) requer Python 3.10+, mas permanece experimental e sem paridade com o Node.
+O Muse pode trabalhar diretamente via SSH sem instalar Antigravity ou iniciar o daemon. O Antigravity é uma rota adicional, não um requisito do modo principal.
 
 ## Instalação guiada (Windows)
 
@@ -67,14 +67,14 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\setup-wizard.ps1
 ```
 
-O modo completo verifica Node.js, Git, Tailscale, OpenSSH e `agy`; prepara `allowed-projects.json` com leitura UTF-8, inicia o daemon pelo launcher oficial `start-daemon.bat`, testa `/health` e pode habilitar a inicialização no logon por `install-startup.bat` (atalho único `ArpejoBridgeDaemon.lnk`). Por padrão, a instalação fica em `%LOCALAPPDATA%\Arpejo\daemon`; o token permanece em `%LOCALAPPDATA%\antigravity-bridge`. Consulte [`scripts/SETUP-WIZARD.md`](scripts/SETUP-WIZARD.md) para detalhes e limites.
+O modo completo verifica Node.js, Git, Tailscale, OpenSSH e `agy`; prepara `allowed-projects.json` com leitura UTF-8, inicia o daemon pelo launcher oficial `start-daemon.vbs`, testa `/health` e pode habilitar a inicialização no logon por `install-startup.ps1` (atalho único `ArpejoBridgeDaemon.lnk`). Por padrão, a instalação fica em `%LOCALAPPDATA%\Arpejo\daemon`; o token permanece em `%LOCALAPPDATA%\antigravity-bridge`. Consulte [`scripts/SETUP-WIZARD.md`](scripts/SETUP-WIZARD.md) para detalhes e limites.
 
 ## Instalação manual do despacho Antigravity
 
 Instale a CLI `agy` no PC e faça o login do Google no desktop. Depois escolha o daemon:
 
-- **Daemon em uso (Node):** copie a pasta `daemon/` para `%LOCALAPPDATA%\Arpejo\daemon`, copie `daemon/allowed-projects.example.json` para `allowed-projects.json` e preencha o caminho real do repo e os modelos, rode `start-daemon.bat` (ou `install-startup.bat` para iniciar ao logar).
-- **Implementação experimental (Python, sem paridade com o Node):** siga `daemon/SETUP.md`, com os passos completos e os Testes 1 e 2.
+- **Daemon em uso (Node):** copie a pasta `daemon/` para `%LOCALAPPDATA%\Arpejo\daemon`, copie `daemon/allowed-projects.example.json` para `allowed-projects.json` e preencha o caminho real do repo e os modelos, rode `start-daemon.vbs` (ou `install-startup.ps1` para iniciar ao logar).
+- **Implementação experimental (Python, sem paridade com o Node):** siga `daemon/SETUP.md`, com os passos completos e os Testes 1 e 2. Os arquivos Python vivem em `experimental/python-daemon/`.
 
 Em ambos os casos, ligue Tailscale + SSH e rode o Teste 1 (Hello World, só leitura) e o Teste 2 (despacho real com modelo numa branch de teste) do SETUP.md.
 
@@ -117,29 +117,28 @@ Regras de despacho:
 - Nada destrutivo sem aprovação explícita: apagar arquivos ou pastas, formatar, mexer no registro, instalar ou desinstalar programas, mudar firewall ou SSH, encerrar processos do sistema.
 - Nunca colocar senhas, tokens ou segredos num comando despachado, nem pedir que o `agy` os leia de arquivos.
 - Nada de exfiltração: não enviar arquivos do PC para terceiros e não subir nada para serviços externos sem você pedir.
-- O Muse nunca dá merge, nem deixa o Antigravity dar merge. O fluxo é branch + PR + validação, igual ao do Splice.
+- O Muse nunca dá merge, nem deixa o Antigravity dar merge. O fluxo é sempre branch + PR + validação local antes do merge.
 - Se um despacho retornar "Authentication required", o `agy` não está logado no desktop: rode o `agy` uma vez num terminal do desktop e complete o login.
 
 ## Problemas conhecidos
 
 - **"Authentication required" do `agy`:** o login só existe na sessão do desktop. Resolver no desktop, nunca por SSH.
-- **Despacho headless:** funciona para tarefas que usam comandos autorizados em `permissions.allow` no `agy-settings.json`. Comandos fora da lista são negados em headless; autorize apenas o necessário ou use o Desktop interativo para aprovações pontuais. Evite liberar interpretadores genéricos sem avaliar o alcance. O modo `auto` não está disponível para esta conta.
+- **Despacho headless:** funciona para tarefas que usam comandos autorizados em `permissions.allow` no `settings.json` do `agy`. Comandos fora da lista são negados em headless; autorize apenas o necessário ou use o Desktop interativo para aprovações pontuais. Evite liberar interpretadores genéricos sem avaliar o alcance.
 - **Nome de usuário com acento ou caractere não ASCII:** caminhos do Windows podem ser destruídos por re-encoding. Preferir transporte em base64.
 - **Ruído CLIXML** na saída do PowerShell: filtrar na leitura, não tratar como erro do `agy`.
 
 ## Arquivos
 
 - `SKILL.md`: a skill completa do orquestrador, com estado, arquitetura e regras.
-- `BRIEF_PARA_ANTIGRAVITY.md`: o brief original enviado ao Antigravity.
 - `daemon/SETUP.md`: guia de instalação, com Testes 1 e 2.
-- `daemon/bridge-daemon.js`: daemon Node em uso no PC (v0.2.2-node), com lock por projeto e monitor em `daemon/monitor.html`.
-- `daemon/bridge-daemon.py`: daemon Python (só biblioteca padrão) com as travas, implementação experimental (sem lock por projeto; o Node é o oficial).
+- `daemon/bridge-daemon.js`: daemon Node em uso no PC (v0.2.3-node), com lock por projeto e monitor em `daemon/monitor.html`.
+- `experimental/python-daemon/bridge-daemon.py`: daemon Python (só biblioteca padrão) com as travas, implementação experimental (sem lock por projeto; o Node é o oficial).
 - `daemon/monitor.html`: monitor de atividade do daemon Node.
 - `daemon/allowed-projects.example.json`: exemplo de configuração do daemon (copiar para `allowed-projects.json` e preencher).
 - `daemon/muse-dispatch.sh`: wrapper do lado da VM.
 - `daemon/start-daemon.bat` e `daemon/start-daemon.vbs`: launcher do daemon Node sem janela.
 - `daemon/install-startup.bat` e `daemon/install-startup.ps1`: criam o atalho único de inicialização do daemon no logon.
-- `daemon/start-daemon-python.bat` e `daemon/install-startup-python.bat`: launcher da implementação Python.
+- `experimental/python-daemon/start-daemon-python.bat` e `experimental/python-daemon/install-startup-python.bat`: launcher da implementação Python.
 - `scripts/setup-ssh-tailscale.ps1`: instala e endurece o OpenSSH Server no PC para acesso só via Tailscale + chave.
 - `scripts/setup-wizard.ps1` e `scripts/SETUP-WIZARD.md`: assistente guiado para configurar SSH/Tailscale (modo básico) ou o daemon opcional do Antigravity no Windows.
 - `scripts/prepare-muse-vm.sh`: prepara a chave SSH na VM Linux; verifica Tailscale por padrão e oferece `--no-tailscale` para VMs com proxy SSH externo/runtime.
