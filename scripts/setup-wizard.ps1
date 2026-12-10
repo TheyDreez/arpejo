@@ -296,8 +296,10 @@ while (-not $repoRoot) {
     exit 3
   }
   try {
-    $repoRoot = (& $gitPath -C $repoPath rev-parse --show-toplevel 2>$null | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($repoRoot)) { $repoRoot = $null }
+    $gitOut = & $gitPath -C $repoPath rev-parse --show-toplevel 2>$null
+    $gitCode = $LASTEXITCODE
+    $repoRoot = ($gitOut | Select-Object -First 1)
+    if ($gitCode -ne 0 -or [string]::IsNullOrWhiteSpace($repoRoot)) { $repoRoot = $null }
     else { $repoRoot = (Resolve-Path -LiteralPath $repoRoot).Path }
   }
   catch { $repoRoot = $null }
