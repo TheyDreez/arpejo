@@ -116,6 +116,7 @@ function Invoke-SshSetup([string]$TailscaleIp) {
   if ($isAdmin) {
     Write-Host 'Executando configuracao OpenSSH/firewall com a aprovacao que voce acabou de dar...' -ForegroundColor Yellow
     try {
+      $global:LASTEXITCODE = 0
       & $sshScript -PublicKey $publicKey -TargetUser $targetUser -TargetProfile $targetProfile
       if ($LASTEXITCODE -eq 0 -or $null -eq $LASTEXITCODE) {
         Write-Status 'SSH' 'OK' 'Script de configuracao executado. Confira as mensagens acima.'
@@ -204,7 +205,7 @@ function Find-GitRepos {
   foreach ($root in $roots) {
     $found += Find-GitReposIn -Path $root -Depth 3
   }
-  return ,(@($found | Sort-Object -Unique))
+  return @($found | Sort-Object -Unique)
 }
 
 function Write-JsonNoBom([string]$Path, [object]$Value) {
@@ -268,7 +269,11 @@ if ($nodePath) {
 }
 else { Write-Status 'Node.js' 'FALTA' 'Instale Node.js 22+ em https://nodejs.org/.' }
 
-$agyPath = Get-CommandPath @('agy.exe', 'agy')
+$agyPath = Get-CommandPath @('agy.exe')
+if (-not $agyPath) {
+  $fallbackAgy = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
+  if (Test-Path $fallbackAgy) { $agyPath = $fallbackAgy }
+}
 $agyOk = [bool]$agyPath
 if ($agyPath) {
   $agyVersion = 'CLI encontrada'
@@ -277,9 +282,7 @@ if ($agyPath) {
   Write-Status 'Login Google' 'ATENCAO' 'A presenca da CLI nao confirma autenticacao; rode agy no terminal do desktop e conclua o login.'
 }
 else {
-  $fallbackAgy = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
-  if (Test-Path $fallbackAgy) { $agyPath = $fallbackAgy; $agyOk = $true; Write-Status 'Antigravity' 'OK' "CLI encontrada em $agyPath" }
-  else { $agyPath = 'agy'; $agyOk = $false; Write-Status 'Antigravity CLI' 'FALTA' 'Instale a CLI antes de configurar a ponte opcional.' }
+  $agyPath = 'agy'; $agyOk = $false; Write-Status 'Antigravity CLI' 'FALTA' 'Instale a CLI antes de configurar a ponte opcional.'
 }
 
 $gitPath = Get-CommandPath @('git.exe', 'git')
@@ -368,9 +371,10 @@ while (-not $repoRoot) {
   }
   try {
     Push-Location -LiteralPath $repoPath
-    $prevOutEnc = [Console]::OutputEncoding
+    $prevOutEnc = $null
+    try { $prevOutEnc = [Console]::OutputEncoding } catch {}
     try {
-      [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+      try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
       $gitOut = & $gitPath rev-parse --show-toplevel 2>$null
       $gitCode = $LASTEXITCODE
       $repoRoot = ($gitOut | Select-Object -First 1)
@@ -378,7 +382,7 @@ while (-not $repoRoot) {
       else { $repoRoot = (Resolve-Path -LiteralPath $repoRoot).Path }
     }
     finally {
-      [Console]::OutputEncoding = $prevOutEnc
+      if ($null -ne $prevOutEnc) { try { [Console]::OutputEncoding = $prevOutEnc } catch {} }
       Pop-Location
     }
   }

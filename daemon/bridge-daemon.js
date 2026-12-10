@@ -610,6 +610,7 @@ function createDaemonServer(options = {}) {
       const agyMode = String(freshCfg.agyMode || 'accept-edits').trim();
       if (agyMode) {
         if (!SAFE_CLI_ARG.test(agyMode) || /dangerously/i.test(agyMode)) {
+          recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: `agyMode invalido na configuracao: ${agyMode}`, durationMs: Date.now() - startedAt });
           sendJson(res, 400, { ok: false, error: `agyMode invalido na configuracao: ${agyMode}` });
           return;
         }
@@ -624,6 +625,7 @@ function createDaemonServer(options = {}) {
       }
       const promptFlag = String(freshCfg.agyPromptFlag || '--print').trim();
       if (!/^--?[A-Za-z0-9-]+$/.test(promptFlag) || /dangerously/i.test(promptFlag)) {
+        recordActivity({ id: evtId, project: projectId, branch, model, status: 'error', promptPreview: prompt, error: `agyPromptFlag invalido na configuracao: ${promptFlag}`, durationMs: Date.now() - startedAt });
         sendJson(res, 400, { ok: false, error: `agyPromptFlag invalido na configuracao: ${promptFlag}` });
         return;
       }

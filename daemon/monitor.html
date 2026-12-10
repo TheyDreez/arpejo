@@ -353,10 +353,12 @@
 
   <script>
     function esc(s) {
-      return String(s || '')
+      return (s === null || s === undefined ? '' : String(s))
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function fmtTime(iso) {
@@ -487,6 +489,7 @@
     if (new URLSearchParams(window.location.search).get('tv') === '1') {
       document.body.classList.add('tv-mode');
     }
+    document.getElementById('stat-host').textContent = window.location.host || '127.0.0.1:4891';
     poll();
     setInterval(poll, 1200);
   </script>

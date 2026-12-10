@@ -60,7 +60,7 @@ scp "${SSH_ARGS[@]}" -- "$TMP" "$BRIDGE_TARGET:ag-bridge-payload-${ID}.json"
 PS=$(cat <<EOF
 \$ErrorActionPreference='Stop'
 \$ProgressPreference='SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(\$false)
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(\$false) } catch {}
 \$payloadFile = Join-Path \$env:USERPROFILE 'ag-bridge-payload-${ID}.json'
 try {
   \$token = [System.IO.File]::ReadAllText("\$env:LOCALAPPDATA\\antigravity-bridge\\token.txt", [System.Text.Encoding]::UTF8).Trim()

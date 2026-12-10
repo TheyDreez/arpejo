@@ -26,7 +26,7 @@ $wizardPath = Join-Path $repoRoot 'scripts\setup-wizard.ps1'
 $wizardAst = [System.Management.Automation.Language.Parser]::ParseFile($wizardPath, [ref]$null, [ref]$null)
 $fnDefs = $wizardAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
 foreach ($fn in $fnDefs) {
-  if ($fn.Name -in @('Test-BranchName', 'ConvertTo-ProjectId', 'Find-GitReposIn', 'Write-JsonNoBom')) {
+  if ($fn.Name -in @('Test-BranchName', 'ConvertTo-ProjectId', 'Find-GitReposIn', 'Find-GitRepos', 'Write-JsonNoBom')) {
     Invoke-Expression $fn.Extent.Text
   }
 }
@@ -64,17 +64,59 @@ try {
 
   # Validacao Git com UTF-8 no OutputEncoding (simula o bloco do wizard no PowerShell 5.1)
   Push-Location -LiteralPath $accentRepo
-  $prevEnc = [Console]::OutputEncoding
+  $prevEnc = $null
+  try { $prevEnc = [Console]::OutputEncoding } catch {}
   try {
-    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
     $gitOut = & $gitExe rev-parse --show-toplevel 2>$null
     $gitCode = $LASTEXITCODE
     $resolvedRoot = (Resolve-Path -LiteralPath ($gitOut | Select-Object -First 1)).Path
   } finally {
-    [Console]::OutputEncoding = $prevEnc
+    if ($null -ne $prevEnc) { try { [Console]::OutputEncoding = $prevEnc } catch {} }
     Pop-Location
   }
   Assert-True ($gitCode -eq 0 -and $resolvedRoot -eq $accentRepo) 'git rev-parse valida repo em pasta com acento (Área de Trabalho)'
+
+  # 5b. Find-GitRepos com 0, 1 e 2 repositorios (sem array aninhado)
+  $savedProfile = $env:USERPROFILE
+  $savedOneDrive = $env:OneDrive
+  $savedOneDriveCommercial = $env:OneDriveCommercial
+  try {
+    $env:OneDrive = $null
+    $env:OneDriveCommercial = $null
+    $emptyRoot = Join-Path $tmpDir 'vazio'
+    New-Item -ItemType Directory -Path $emptyRoot -Force | Out-Null
+    $env:USERPROFILE = $emptyRoot
+    $none = @(Find-GitRepos)
+    Assert-True ($none.Count -eq 0) 'Find-GitRepos com 0 repos retorna colecao vazia'
+    $oneRoot = Join-Path $tmpDir 'um'
+    $oneRepo = Join-Path $oneRoot 'repo1'
+    New-Item -ItemType Directory -Path $oneRepo -Force | Out-Null
+    Push-Location -LiteralPath $oneRepo
+    try { & $gitExe init | Out-Null } finally { Pop-Location }
+    $env:USERPROFILE = $oneRoot
+    $one = @(Find-GitRepos)
+    Assert-True ($one.Count -eq 1) 'Find-GitRepos com 1 repo retorna colecao de tamanho 1'
+    Assert-True ($one[0] -is [string]) 'Find-GitRepos com 1 repo retorna string, nao array aninhado'
+    Assert-True ($one[0] -eq $oneRepo) 'Find-GitRepos com 1 repo retorna o caminho completo'
+    $twoRoot = Join-Path $tmpDir 'dois'
+    $twoRepoA = Join-Path $twoRoot 'repoA'
+    $twoRepoB = Join-Path $twoRoot 'repoB'
+    New-Item -ItemType Directory -Path $twoRepoA, $twoRepoB -Force | Out-Null
+    foreach ($r in @($twoRepoA, $twoRepoB)) {
+      Push-Location -LiteralPath $r
+      try { & $gitExe init | Out-Null } finally { Pop-Location }
+    }
+    $env:USERPROFILE = $twoRoot
+    $two = @(Find-GitRepos)
+    Assert-True ($two.Count -eq 2) 'Find-GitRepos com 2 repos retorna colecao de tamanho 2'
+    Assert-True (($two | Where-Object { $_ -is [string] }).Count -eq 2) 'Find-GitRepos com 2 repos retorna strings, nao array aninhado'
+    Assert-True (($two -contains $twoRepoA) -and ($two -contains $twoRepoB)) 'Find-GitRepos com 2 repos retorna os dois caminhos'
+  } finally {
+    $env:USERPROFILE = $savedProfile
+    $env:OneDrive = $savedOneDrive
+    $env:OneDriveCommercial = $savedOneDriveCommercial
+  }
 
   # 6. Round-trip UTF-8 sem BOM em allowed-projects.json
   $jsonPath = Join-Path $tmpDir 'allowed-projects.json'
@@ -103,14 +145,19 @@ Match Group administrators
   $matchPart = $sampleCfg.Substring($matchBlock.Index)
   $globalPart = $globalPart -replace '(?m)^#?\s*PubkeyAuthentication\s+.*$', 'PubkeyAuthentication yes'
   $globalPart = $globalPart -replace '(?m)^#?\s*PasswordAuthentication\s+.*$', 'PasswordAuthentication no'
-  if ($globalPart -notmatch '(?m)^KbdInteractiveAuthentication no\s*$') {
-    $globalPart = $globalPart.TrimEnd() + "`r`nKbdInteractiveAuthentication no`r`n"
+  if ($globalPart -match '(?m)^#?\s*KbdInteractiveAuthentication\s+') {
+    $globalPart = $globalPart -replace '(?m)^#?\s*KbdInteractiveAuthentication\s+.*$', 'KbdInteractiveAuthentication no'
+  }
+  $globalPart = $globalPart -replace '(?m)^#?\s*ChallengeResponseAuthentication\s+.*$', 'ChallengeResponseAuthentication no'
+  if ($globalPart -notmatch '(?m)^(?:KbdInteractiveAuthentication|ChallengeResponseAuthentication) no\s*$') {
+    $globalPart = $globalPart.TrimEnd() + "`r`nChallengeResponseAuthentication no`r`n"
   }
   $finalCfg = $globalPart.TrimEnd() + "`r`n`r`n" + $matchPart
   $idxPwd = $finalCfg.IndexOf('PasswordAuthentication no')
-  $idxKbd = $finalCfg.IndexOf('KbdInteractiveAuthentication no')
+  $idxChal = $finalCfg.IndexOf('ChallengeResponseAuthentication no')
   $idxMatch = $finalCfg.IndexOf('Match Group administrators')
-  Assert-True ($idxPwd -ge 0 -and $idxKbd -ge 0 -and $idxPwd -lt $idxMatch -and $idxKbd -lt $idxMatch) 'Diretivas globais ficam antes do bloco Match Group administrators'
+  Assert-True ($idxPwd -ge 0 -and $idxChal -ge 0 -and $idxPwd -lt $idxMatch -and $idxChal -lt $idxMatch) 'Diretivas globais ficam antes do bloco Match Group administrators'
+  Assert-True ($finalCfg -notmatch 'KbdInteractiveAuthentication') 'sshd_config nao ganha KbdInteractiveAuthentication em OpenSSH antigo'
 }
 finally {
   if (Test-Path -LiteralPath $tmpDir) {

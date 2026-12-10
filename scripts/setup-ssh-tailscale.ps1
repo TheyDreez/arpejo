@@ -66,7 +66,13 @@ if ($matchBlock.Success) {
 
 $globalPart = $globalPart -replace '(?m)^#?\s*PubkeyAuthentication\s+.*$', 'PubkeyAuthentication yes'
 $globalPart = $globalPart -replace '(?m)^#?\s*PasswordAuthentication\s+.*$', 'PasswordAuthentication no'
-$globalPart = $globalPart -replace '(?m)^#?\s*KbdInteractiveAuthentication\s+.*$', 'KbdInteractiveAuthentication no'
+# KbdInteractiveAuthentication so existe no OpenSSH 8.7+. Em 8.1/8.6 (Windows 10 e builds
+# antigas do Windows 11) adiciona-la quebra o sshd -t. So substitui se ja existir no arquivo.
+# O equivalente universal e ChallengeResponseAuthentication (aceito de 8.1 ate 9.5+).
+if ($globalPart -match '(?m)^#?\s*KbdInteractiveAuthentication\s+') {
+  $globalPart = $globalPart -replace '(?m)^#?\s*KbdInteractiveAuthentication\s+.*$', 'KbdInteractiveAuthentication no'
+}
+$globalPart = $globalPart -replace '(?m)^#?\s*ChallengeResponseAuthentication\s+.*$', 'ChallengeResponseAuthentication no'
 
 if ($globalPart -notmatch '(?m)^PubkeyAuthentication yes\s*$') {
   $globalPart = $globalPart.TrimEnd() + "`r`nPubkeyAuthentication yes`r`n"
@@ -74,8 +80,8 @@ if ($globalPart -notmatch '(?m)^PubkeyAuthentication yes\s*$') {
 if ($globalPart -notmatch '(?m)^PasswordAuthentication no\s*$') {
   $globalPart = $globalPart.TrimEnd() + "`r`nPasswordAuthentication no`r`n"
 }
-if ($globalPart -notmatch '(?m)^KbdInteractiveAuthentication no\s*$') {
-  $globalPart = $globalPart.TrimEnd() + "`r`nKbdInteractiveAuthentication no`r`n"
+if ($globalPart -notmatch '(?m)^(?:KbdInteractiveAuthentication|ChallengeResponseAuthentication) no\s*$') {
+  $globalPart = $globalPart.TrimEnd() + "`r`nChallengeResponseAuthentication no`r`n"
 }
 
 $newCfg = if ($matchPart) {
@@ -166,7 +172,9 @@ New-NetFirewallRule @fwParams | Out-Null
 Write-Host "[5/5] Reiniciando servico sshd..." -ForegroundColor Cyan
 Restart-Service sshd
 
-$tsIp = (tailscale ip -4 2>$null | Select-Object -First 1)
+$tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue | Select-Object -First 1
+$tsIp = $null
+if ($tsCmd) { $tsIp = (& $tsCmd.Source ip -4 2>$null | Select-Object -First 1) }
 $displayUser = ($TargetUser -split '\\')[-1]
 Write-Host ""
 Write-Host "Pronto! OpenSSH configurado com seguranca." -ForegroundColor Green
@@ -177,3 +185,4 @@ if ($tsIp) {
 } else {
   Write-Host "Instale/logue no Tailscale e rode 'tailscale ip -4' para obter o IP."
 }
+exit 0
