@@ -145,16 +145,7 @@ Regras de despacho:
 - `skill.yaml`: metadados da skill.
 - `LICENSE`: licença MIT.
 - `assets/arpejo-pixel-orquestra.gif`: banner animado do projeto, em pixel art. O maestro no centro regendo, com os agentes de IA como músicos ao redor.
-- `assets/arpejo-pixel-orquestra.mp4`: video animado do maestro regendo a orquestra de agentes, em pixel art.
 - `assets/arpejo-banner.png`: arte do projeto, em pixel art.
-- `assets/arpejo-animated.gif`: banner animado do projeto, em pixel art.
-- `assets/arpejo-animated.mp4`: video animado do projeto.
-- `assets/arpejo-agents-animated.gif`: banner animado do Arpejo com os agentes de IA, em pixel art.
-- `assets/arpejo-agents-animated.mp4`: video animado do Arpejo com os agentes de IA.
-- `assets/arpejo-muse-original.gif`: ilustração do Muse original regendo, para campanhas e apresentações.
-- `assets/arpejo-muse-original.mp4`: video do Muse original regendo, para campanhas e apresentações.
-- `assets/arpejo-muse-agents.gif`: ilustração do Muse original regendo com os agentes ao redor, para campanhas e apresentações.
-- `assets/arpejo-muse-agents.mp4`: video do Muse original regendo com os agentes ao redor, para campanhas e apresentações.
 
 ## Autor
 
